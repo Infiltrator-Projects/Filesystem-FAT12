@@ -146,7 +146,7 @@
 
 
 #define FF_LFN_BUF		765
-#define FF_SFN_BUF		12
+#define FF_SFN_BUF		36
 /* This set of options defines size of file name members in the FILINFO structure
 /  which is used to read out directory items. These values should be suffcient for
 /  the file names to read. The maximum possible length of the read file name depends
@@ -263,7 +263,9 @@
 /  These options have no effect in read-only configuration (FF_FS_READONLY = 1). */
 
 
-#define FF_FS_CRTIME	0
+#define FF_FS_CRTIME	1
+/* Preserve classic FAT access dates and creation fractions. */
+#define FF_IFS_FULL_METADATA 1
 /* This option enables(1)/disables(0) the timestamp of the file created. When
 /  set 1, the file created time is available in FILINFO structure. */
 

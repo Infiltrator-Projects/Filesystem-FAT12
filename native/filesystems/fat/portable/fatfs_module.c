@@ -454,7 +454,7 @@ static int set_attributes(const char *path,uint8_t attributes,uint8_t mask)
 }
 static int set_modified_time(const char *path,uint16_t date,uint16_t time)
 {
-    FILINFO info;
+    FILINFO info={0};
     unsigned year=1980u+(date>>9),month=(date>>5)&15u,day=date&31u;
     unsigned hour=time>>11,minute=(time>>5)&63u,second=time&31u;
     static const uint8_t days[]={0u,31u,28u,31u,30u,31u,30u,31u,31u,30u,31u,30u,31u};
