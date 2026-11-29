@@ -306,6 +306,22 @@ static int namespace_audit(Image *i,unsigned width,const char *dir)
         printf("%s: %s (status %d, errors %llu)\n",names[test],
                detected?"DETECTED":"MISSED",rc,(unsigned long long)errors);
         if(!detected)++missed;
+        else {
+            /* Explicit repair requires a fresh writable durable lease.
+             * Validate the resulting image with both CHECK and dosfstools. */
+            h=host(i);v=NULL;uint64_t repaired=0;
+            OK(fs->mount(&h,&v,&info));
+            OK(vol->repair(v,0,&repaired));REQUIRE(repaired>0);
+            OK(vol->check(v,0,&errors));REQUIRE(!errors);
+            repaired=99;
+            OK(vol->repair(v,0,&repaired));REQUIRE(!repaired);
+            OK(fs->unmount(v));
+            char fixed[80];
+            int len=snprintf(fixed,sizeof fixed,"repaired-%s",names[test]);
+            REQUIRE(len>0 && (size_t)len<sizeof fixed);
+            save_fixture(i,dir,fixed);
+            printf("%s: REPAIRED and idempotent\n",names[test]);
+        }
     }
     printf("Namespace corruption: %u/%zu missed\n",missed,sizeof names/sizeof names[0]);
     return missed?1:0;

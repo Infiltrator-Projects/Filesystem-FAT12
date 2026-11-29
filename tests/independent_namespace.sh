@@ -11,6 +11,7 @@ count=0
 oracle_fail=0
 for image in "$work"/*.img; do
   [[ -f "$image" ]] || exit 1
+  [[ "$(basename "$image")" == repaired-* ]] && continue
   before=$(sha256sum "$image")
   rc=0
   fsck.fat -n "$image" > "$image.log" 2>&1 || rc=$?
@@ -36,4 +37,15 @@ for image in "$work"/*.img; do
   count=$((count+1))
 done
 [[ "$count" == 7 && "$oracle_fail" == 0 ]] || exit 1
+if [[ "$native" == 0 ]]; then
+  repaired_count=0
+  for image in "$work"/repaired-*.img; do
+    [[ -f "$image" ]] || exit 1
+    before=$(sha256sum "$image")
+    fsck.fat -n "$image"
+    [[ "$(sha256sum "$image")" == "$before" ]]
+    repaired_count=$((repaired_count+1))
+  done
+  [[ "$repaired_count" == 7 ]]
+fi
 exit "$native"
