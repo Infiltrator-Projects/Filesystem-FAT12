@@ -1049,9 +1049,15 @@ static int common_recover(void *context,uint32_t *repaired)
     io.device_bytes=common_session.host.volume_bytes;
     if(ifs_classic_fat_probe(&io,&geometry)!=0)
         return IFS_FS_CORRUPT;
+    IfsFatfsIo transport=device;
+    if(detach()!=0)return IFS_FS_IO_ERROR;
     result=ifs_classic_fat_repair_mirrors(
         &io,&geometry,common_write,
         common_flush,repaired);
+    if(result<0 || attach(&transport)!=0){
+        common_session.mutation_fault=1;
+        return IFS_FS_IO_ERROR;
+    }
     return result==0 ? IFS_FS_OK :
            result==1 ? IFS_FS_CORRUPT :
            result==2 ? IFS_FS_UNSUPPORTED : IFS_FS_IO_ERROR;
@@ -1116,6 +1122,7 @@ static int common_v2_repair(void *volume, uint32_t flags, uint64_t *repaired)
     uint32_t count = 0;
     int status;
     if (!repaired) return IFS_FS_INVALID;
+    *repaired=0u;
     if (flags) return IFS_FS_UNSUPPORTED;
     status = common_recover(volume, &count);
     if (status == IFS_FS_OK) *repaired = count;

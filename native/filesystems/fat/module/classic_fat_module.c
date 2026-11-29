@@ -269,14 +269,13 @@ int ifs_classic_fat_check(const IfsClassicFatIo *io,
 }
 
 
-/* Secondary-mirror-only repair. A wholly valid first FAT, including all
- * reachable chains and allocation ownership, is an absolute prerequisite.
- * Writes touch only FAT copies 1..N, never primary FAT, data or directories.
- * Interrupted writes leave the canonical first table intact and can be
- * retried. No orphan reclamation or ambiguous directory repair is attempted.
- *
- * Returns 0=success, 1=primary corrupt, 2=no redundant FAT, -1=I/O error.
- * repaired counts changed 128-byte mirror chunks, not recovered files. */
+/* Independently validate every allocation table against the live namespace.
+ * A unique consistent table, or multiple logically identical consistent
+ * tables, establishes authority. Different consistent tables are ambiguous:
+ * refuse rather than guessing which file data the user intended.
+ * Never modify the selected source; interruption leaves it available.
+ * Returns 0=success, 1=no unique valid authority, 2=no redundant FAT,
+ * -1=I/O error. Repaired counts changed 128-byte mirror chunks. */
 int ifs_classic_fat_repair_mirrors(
     const IfsClassicFatIo *io,const IfsClassicFatVolume *volume,
     IfsClassicFatWriteAt write_at,IfsClassicFatFlush flush,
@@ -286,8 +285,8 @@ int ifs_classic_fat_repair_mirrors(
     (void)io;(void)volume;(void)write_at;(void)flush;(void)repaired;
     return 2;
 #else
-    IfsClassicFatVolume primary;
-    uint8_t source[128],target[128];
+    IfsClassicFatVolume candidate;
+    uint8_t source[128],target[128],boot[512],first[3];
     uint32_t errors=0,changes=0;
     uint64_t fat_bytes;
     if(!io || !volume || !write_at || !flush || !repaired ||
@@ -296,10 +295,6 @@ int ifs_classic_fat_repair_mirrors(
         return -1;
     *repaired=0u;
     if(volume->fat_copies<2u) return 2;
-    primary=*volume;
-    primary.fat_copies=1u;
-    if(ifs_classic_fat_check(io,&primary,&errors)!=0) return -1;
-    if(errors!=0u) return 1;
     fat_bytes=(uint64_t)volume->sectors_per_fat*volume->bytes_per_sector;
     /* The FAT12 allocation domain is at most 4,084 data clusters.
      * Reject abusive FAT padding instead of scanning an unbounded target. */
@@ -313,13 +308,37 @@ int ifs_classic_fat_repair_mirrors(
     const uint32_t max=volume->cluster_count+1u;
     const uint64_t used_bytes=(uint64_t)max+max/2u+2u;
     if(used_bytes>fat_bytes)return -1;
-    for(uint32_t copy=1u;copy<volume->fat_copies;++copy) {
+    if(bounded_read(io,0,boot,sizeof boot)!=0)return -1;
+    uint64_t authority=0u;
+    for(uint32_t copy=0u;copy<volume->fat_copies;++copy){
+        candidate=*volume;
+        candidate.fat_offset=volume->fat_offset+(uint64_t)copy*fat_bytes;
+        candidate.fat_copies=1u;
+        if(bounded_read(io,candidate.fat_offset,first,sizeof first)!=0)return -1;
+        if(first[0]!=boot[21] || (first[1]&15u)!=15u ||
+           ((uint16_t)(first[1]>>4)|((uint16_t)first[2]<<4))<0xff8u)continue;
+        if(ifs_classic_fat_check(io,&candidate,&errors)!=0)return -1;
+        if(errors)continue;
+        if(!authority){authority=candidate.fat_offset;continue;}
+        for(uint64_t offset=0;offset<used_bytes;offset+=sizeof source){
+            uint32_t size=(uint32_t)(used_bytes-offset<sizeof source?used_bytes-offset:sizeof source);
+            if(bounded_read(io,authority+offset,source,size)!=0 ||
+               bounded_read(io,candidate.fat_offset+offset,target,size)!=0)return -1;
+            for(uint32_t i=0;i<size;++i){
+                uint8_t mask=(offset+i+1u==used_bytes && !(max&1u))?15u:255u;
+                if((source[i]&mask)!=(target[i]&mask))return 1;
+            }
+        }
+    }
+    if(!authority)return 1;
+    for(uint32_t copy=0u;copy<volume->fat_copies;++copy) {
         const uint64_t destination=volume->fat_offset+(uint64_t)copy*fat_bytes;
+        if(destination==authority)continue;
         for(uint64_t offset=0;offset<used_bytes;offset+=sizeof source) {
             uint32_t size=(uint32_t)(used_bytes-offset<sizeof source ?
                                      used_bytes-offset:sizeof source);
             int mismatch=0;
-            if(bounded_read(io,volume->fat_offset+offset,source,size)!=0 ||
+            if(bounded_read(io,authority+offset,source,size)!=0 ||
                bounded_read(io,destination+offset,target,size)!=0)
                 return -1;
             for(uint32_t i=0;i<size;++i) {

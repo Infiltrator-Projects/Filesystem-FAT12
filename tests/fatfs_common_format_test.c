@@ -749,6 +749,16 @@ int main(int argc,char **argv)
         if(preserved_at &&
            (pread(disk.fd,&verified,1,(off_t)preserved_at)!=1 || verified!=preserved))
             return fail("FAT12 mirror repair overwrote unused bits");
+        /* Repeat with the primary damaged. The independently consistent
+         * secondary must be used without changing its allocation bytes. */
+        const uint64_t first=(uint64_t)reserved*fs_sector+128u;
+        if(fs->mount(&io,&session,&info)!=IFS_FS_OK ||
+           pwrite(disk.fd,&damaged,1,(off_t)first)!=1 ||
+           vol->repair(session,0u,&repairs)!=IFS_FS_OK || !repairs ||
+           pread(disk.fd,&verified,1,(off_t)first)!=1 || verified!=original ||
+           pread(disk.fd,&verified,1,(off_t)mirror)!=1 || verified!=original ||
+           fs->unmount(session)!=IFS_FS_OK)
+            return fail("FAT12 primary recovery from validated secondary");
     }
 
     if(close(disk.fd)!=0 || dlclose(library)!=0)return fail("close");
