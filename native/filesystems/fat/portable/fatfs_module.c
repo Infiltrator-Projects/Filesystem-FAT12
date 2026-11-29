@@ -61,6 +61,16 @@ extern DWORD ifs_fatfs_native_next_cluster(FIL *file, DWORD cluster);
 
 static IfsFatfsIo device;
 static FATFS volume;
+/* Operation-local read-ahead of the native allocation table. Do not retain
+ * speculative data across a lease switch, a detach or a direct media write.
+ * A failed speculative read falls back to the exact requested sector. */
+#define FAT_READ_AHEAD_SECTORS 8u
+static uint8_t fat_read_ahead[FAT_READ_AHEAD_SECTORS*4096u];
+static LBA_t fat_read_ahead_first;
+static UINT fat_read_ahead_count;
+static int common_read_failure=IFS_FS_OK;
+static int allocation_verified;
+
 static int selected;
 static int bound;
 static uint16_t short_codepage=437u;
@@ -115,6 +125,24 @@ DRESULT disk_read(BYTE pdrv, BYTE *dst, LBA_t sector, UINT count)
     /* Formatting a partition-relative SFD should never read existing media.
      * Abort the dry-run if a future engine change violates that assumption. */
     if (format_preview) return RES_ERROR;
+    if(selected && count==1u && sector>=volume.fatbase &&
+       sector-volume.fatbase<volume.fsize){
+        if(fat_read_ahead_count && sector>=fat_read_ahead_first &&
+           sector-fat_read_ahead_first<fat_read_ahead_count){
+            memcpy(dst,fat_read_ahead+(size_t)(sector-fat_read_ahead_first)*device.sector_bytes,device.sector_bytes);
+            return RES_OK;
+        }
+        UINT span=(UINT)(volume.fsize-(sector-volume.fatbase));
+        if(span>FAT_READ_AHEAD_SECTORS)span=FAT_READ_AHEAD_SECTORS;
+        int previous=common_read_failure;
+        fat_read_ahead_count=0;
+        if(io_valid(sector,span) && device.read_at(device.user,(uint64_t)sector*device.sector_bytes,
+           fat_read_ahead,span*device.sector_bytes)==0){
+            fat_read_ahead_first=sector;fat_read_ahead_count=span;
+            memcpy(dst,fat_read_ahead,device.sector_bytes);return RES_OK;
+        }
+        common_read_failure=previous; /* an optional read-ahead is not an I/O failure for the requested sector */
+    }
     return device.read_at(device.user, (uint64_t)sector*device.sector_bytes,
                           dst, count*device.sector_bytes) == 0 ?
            RES_OK : RES_ERROR;
@@ -130,6 +158,7 @@ DRESULT disk_write(BYTE pdrv, const BYTE *src, LBA_t sector, UINT count)
         }
         return RES_OK;
     }
+    fat_read_ahead_count=0;allocation_verified=0;
     /* A failed or partial native write can also change directory data. */
     listing_valid=0;
     return device.write_at(device.user, (uint64_t)sector*device.sector_bytes,
@@ -206,6 +235,7 @@ static int mounted_bounds_valid(void)
 }
 static int attach(const IfsFatfsIo *io)
 {
+    fat_read_ahead_count=0;allocation_verified=0;
     if (bound || selected || !io) return -1;
     device = *io;
     bound = 1;
@@ -227,6 +257,7 @@ static int attach(const IfsFatfsIo *io)
 }
 static int detach(void)
 {
+    fat_read_ahead_count=0;allocation_verified=0;
     if (!selected) return -1;
     listing_reset();
     if (f_mount(0, "0:", 0) != FR_OK) return -1;
@@ -642,7 +673,7 @@ static int guarded_common_probe(const IfsFsHostRuntimeV2 *host,
 
 /* FatFs converts media failures into FRESULT; retain their originating V2
  * error so STAT never disguises a failed firmware read as a missing file. */
-static int common_read_failure = IFS_FS_OK;
+
 static int common_read(void *context, uint64_t offset,
                        void *destination, uint32_t bytes)
 {
@@ -656,7 +687,7 @@ static int common_write(void *context, uint64_t offset,
                         const void *source, uint32_t bytes)
 {
     const IfsFsHostRuntimeV2 *host = (const IfsFsHostRuntimeV2 *)context;
-    listing_valid=0;
+    listing_valid=0;fat_read_ahead_count=0;allocation_verified=0;
     return ifs_fs_host_write_bytes_v2(host, offset, source, bytes)==IFS_FS_OK ? 0 : -1;
 }
 static int common_flush(void *context)
@@ -1633,10 +1664,13 @@ static int common_allocation_map(void *context,uint64_t first,
        (uint64_t)(volume.n_fatent-2u)>(limit-base)/unit)
         return IFS_FS_CORRUPT;
     const uint64_t data_end=base+(uint64_t)(volume.n_fatent-2u)*unit;
-    uint64_t errors=0u;
-    int rc=common_v2_check(context,0u,&errors);
-    if(rc!=IFS_FS_OK)return rc;
-    if(errors)return IFS_FS_CORRUPT;
+    if(!first || !allocation_verified || !(common_session.host.capabilities&IFS_FS_HOST_EXCLUSIVE)){
+        uint64_t errors=0u;
+        int rc=common_v2_check(context,0u,&errors);
+        if(rc!=IFS_FS_OK){allocation_verified=0;return rc;}
+        if(errors){allocation_verified=0;return IFS_FS_CORRUPT;}
+        allocation_verified=1;
+    }
     if(first==limit)return IFS_FS_END;
     FIL table={0};table.obj.fs=&volume;
     IfsFsAllocationRangeV2 page[64]={{0}};
@@ -1873,11 +1907,13 @@ typedef struct {
     __typeof__(dir_handle_count) saved_dir_handle_count;
     __typeof__(fat_handles) saved_fat_handles;
     unsigned char engine[FAT_ENGINE_SNAPSHOT_BYTES];
+    int saved_allocation_verified;
 } FatLease;
 static FatLease fat_leases[FAT_VOLUME_LIMIT];
 static FatLease *fat_current;
 static void fat_load_lease(FatLease *slot)
 {
+    fat_read_ahead_count=0;allocation_verified=slot?slot->saved_allocation_verified:0;
     uintptr_t generation=common_session.serial;
     if(slot){
         memcpy(&device,&slot->saved_device,sizeof device);
@@ -1998,6 +2034,7 @@ static void fat_save_current(void)
     memcpy(&slot->saved_handle_count,&handle_count,sizeof handle_count);
     memcpy(&slot->saved_dir_handle_count,&dir_handle_count,sizeof dir_handle_count);
     memcpy(&slot->saved_fat_handles,&fat_handles,sizeof fat_handles);
+    slot->saved_allocation_verified=allocation_verified;
     ifs_fatfs_save_engine(slot->engine);
 }
 
