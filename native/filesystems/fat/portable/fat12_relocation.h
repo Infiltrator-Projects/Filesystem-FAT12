@@ -562,6 +562,9 @@ static int fr_recover_foreign(void *context,const IfsClassicFatVolume *g,uint64_
         for(uint32_t n=0u;n<limit;++n)
             if(fr_entry(fat,n)!=fr_entry(mirror,n)){rc=IFS_FS_CORRUPT;goto done;}
     }
+    uint64_t namespace_errors=0;
+    rc=ns_scan(context,0,&namespace_errors);
+    if(rc!=IFS_FS_OK || namespace_errors){if(rc==IFS_FS_OK)rc=IFS_FS_CORRUPT;goto done;}
     FrWalk walk={p,h,fat,data};
     rc=fj_walk_directories(h,g,fat,fr_record,&walk);
     if(rc!=IFS_FS_OK)goto done;
@@ -672,8 +675,11 @@ static int fr_recover(void *context,uint32_t flags,uint64_t *repaired)
     rc=fj_select(&common_session.host,&g,identity,header);if(rc!=IFS_FS_OK)return rc;
     if(fj_u32(header+12))return IFS_FS_CORRUPT;
     uint64_t errors=0u;rc=common_v2_check(context,0u,&errors);
-    if(rc!=IFS_FS_OK || errors)return rc!=IFS_FS_OK?rc:IFS_FS_CORRUPT;
-    *repaired=common_session.mount_recovered;common_session.mount_recovered=0u;
+    if(rc!=IFS_FS_OK)return rc;
+    if(errors){
+        rc=fr_recover_foreign(context,&g,repaired);if(rc!=IFS_FS_OK)return rc;
+    }
+    *repaired+=common_session.mount_recovered;common_session.mount_recovered=0u;
     return IFS_FS_OK;
 }
 static int guarded_fr_plan(void *v,const char *path,uint32_t policy,void **p)

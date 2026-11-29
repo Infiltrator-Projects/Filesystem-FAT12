@@ -4246,6 +4246,36 @@ FRESULT f_read (
 /* API: Write File                                                       */
 /*-----------------------------------------------------------------------*/
 
+/* Extend only through adjacent free clusters that are required by this
+ * full-sector write. Never reserve a speculative cluster beyond the
+ * requested bytes. The native allocator retains mirror and free-count
+ * ownership; stop at fragmentation, and leave hard I/O errors visible. */
+static FRESULT ifs_write_run(FIL *fp,UINT wanted,UINT initial,UINT *sectors,DWORD *last)
+{
+    FATFS *fs=fp->obj.fs;
+    UINT cap=65536u/SS(fs),total=initial;
+    DWORD cur=fp->clust,eoc=fs->fs_type==FS_FAT12?0xff8u:0xfff8u;
+    if(wanted>cap)wanted=cap;
+    while(total<wanted){
+        DWORD next=get_fat(&fp->obj,cur);
+        if(next==0xffffffffu)return FR_DISK_ERR;
+        if(next>=eoc){
+            if(cur+1u>=fs->n_fatent)break;
+            DWORD adjacent=get_fat(&fp->obj,cur+1u);
+            if(adjacent==0xffffffffu)return FR_DISK_ERR;
+            if(adjacent)break;
+            next=create_chain(&fp->obj,cur);
+            if(next==0xffffffffu)return FR_DISK_ERR;
+            if(next==1u)return FR_INT_ERR;
+            if(!next)break;
+        }
+        if(next!=cur+1u || next>=fs->n_fatent)break;
+        UINT take=wanted-total;if(take>fs->csize)take=fs->csize;
+        total+=take;cur=next;
+    }
+    *sectors=total;*last=cur;return FR_OK;
+}
+
 FRESULT f_write (
 	FIL* fp,			/* Open file to be written */
 	const void* buff,	/* Data to be written */
@@ -4311,10 +4341,8 @@ FRESULT f_write (
 			if (cc > 0) {					/* Write maximum contiguous sectors directly */
 				DWORD last=fp->clust;
 				if(csect+cc>fs->csize){
-					UINT initial=fs->csize-csect;
-					UINT existing=fp->fptr<fp->obj.objsize?(UINT)((fp->obj.objsize-fp->fptr)/SS(fs)):0;
-					if(existing>cc)existing=cc;
-					cc=existing>initial?ifs_contiguous_sectors(fp,existing,initial,&last):initial;
+					res=ifs_write_run(fp,cc,fs->csize-csect,&cc,&last);
+					if(res!=FR_OK)ABORT(fs,res);
 				}
 
 				if (disk_write(fs->pdrv, wbuff, sect, cc) != RES_OK) ABORT(fs, FR_DISK_ERR);

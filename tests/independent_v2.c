@@ -15,7 +15,7 @@
 
 #define REQUIRE(x) do { if(!(x)){fprintf(stderr,"FAT independent line %d: %s\n",__LINE__,#x);exit(1);} } while(0)
 #define OK(x) REQUIRE((x)==IFS_FS_OK)
-typedef struct {unsigned char *p;size_t bytes;uint32_t sector;unsigned writes,discards,reads,data_reads;size_t data_start;int fail;uint64_t discard_at,discard_len;} Image;
+typedef struct {unsigned char *p;size_t bytes;uint32_t sector;unsigned writes,discards,reads,data_reads,data_writes;size_t data_start;int fail;uint64_t discard_at,discard_len;} Image;
 static int rd(void *ctx,uint64_t at,void *dst,uint32_t n)
 {
     Image *i=ctx;
@@ -27,7 +27,9 @@ static int wr(void *ctx,uint64_t at,const void *src,uint32_t n)
 {
     Image *i=ctx;
     if(at>i->bytes || n>i->bytes-at || at%i->sector || n%i->sector)return -1;
-    memcpy(i->p+(size_t)at,src,n);++i->writes;return 0;
+    memcpy(i->p+(size_t)at,src,n);++i->writes;
+    if(i->data_start && at>=i->data_start)++i->data_writes;
+    return 0;
 }
 static int flush(void *ctx){(void)ctx;return 0;}
 static void *alloc(void *ctx,size_t n){(void)ctx;return malloc(n);}
@@ -832,10 +834,11 @@ static void io_efficiency_suite(Image *i,unsigned width)
     unsigned size=info.block_bytes*8u;REQUIRE(size<=65536u);
     unsigned char *buf=malloc(size),*actual=malloc(size);REQUIRE(buf && actual);
     for(unsigned j=0;j<size;++j)buf[j]=(unsigned char)(j*19u+7u);
-    OK(fs->write(v,"/BULK.BIN",0,buf,size));
-    Geometry g=geometry(i,width);i->data_start=g.data;i->data_reads=0;
+    Geometry g=geometry(i,width);i->data_start=g.data;i->data_writes=0;
+    OK(fs->write(v,"/BULK.BIN",0,buf,size));REQUIRE(i->data_writes<8u);
+    i->data_reads=0;
     OK(fs->read(v,"/BULK.BIN",0,actual,size));REQUIRE(!memcmp(buf,actual,size));
-    REQUIRE(i->data_reads<8u);i->data_start=0;
+    REQUIRE(i->data_reads<8u);printf("Eight-cluster transfer payload calls: write=%u read=%u\n",i->data_writes,i->data_reads);i->data_start=0;
     IfsFsAllocationRangeV2 a;uint32_t count=0;
     OK(allocation->map(v,0,&a,1,&count));REQUIRE(count==1);
     unsigned first_reads=i->reads;uint64_t next=a.physical_offset+a.length;

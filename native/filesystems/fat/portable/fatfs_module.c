@@ -334,6 +334,20 @@ static int growth_capacity(FIL *file,FSIZE_t end)
     return need-old>free_clusters?IFS_FS_NO_SPACE:IFS_FS_OK;
 }
 
+/* A clean allocator shortfall is recoverable. Roll back a speculative
+ * gap or unused extension while the engine remains usable. A transport
+ * failure instead faults the lease: further writes must not be attempted
+ * against uncertain durability. */
+static FRESULT rollback_growth(FIL *file,FSIZE_t keep)
+{
+    if(f_size(file)<=keep)return FR_OK;
+    FRESULT fr=f_lseek(file,keep);
+    if(fr==FR_OK && f_tell(file)!=keep)return FR_INT_ERR;
+    if(fr==FR_OK)fr=f_truncate(file);
+    if(fr==FR_OK)fr=f_sync(file);
+    return fr;
+}
+
 static FRESULT prefer_contiguous(FIL *f,FSIZE_t end)
 {
     uint32_t unit=(uint32_t)volume.csize*device.sector_bytes;
@@ -352,6 +366,7 @@ static int file_write(const char *path,uint32_t offset,const void *buffer,uint32
     /* A zero-length write validates the open but must not allocate a gap,
      * extend the file, change timestamps or consume free clusters. */
     if(!n)return fat_status(f_close(&f));
+    FSIZE_t original=f_size(&f);
     /* A full volume can clip a successful seek or short-write. Report
      * exhaustion distinctly and never write at a clipped file offset. */
     int rc=growth_capacity(&f,(FSIZE_t)offset+n);
@@ -363,6 +378,10 @@ static int file_write(const char *path,uint32_t offset,const void *buffer,uint32
         result=f_write(&f,buffer,n,&written);
         rc=result!=FR_OK?fat_status(result):
            (written==n?IFS_FS_OK:IFS_FS_NO_SPACE);
+    }
+    if(rc==IFS_FS_NO_SPACE && f_size(&f)>original){
+        FRESULT undone=rollback_growth(&f,original);
+        if(undone!=FR_OK)rc=fat_status(undone);
     }
     if (rc==IFS_FS_OK) rc=fat_status(f_sync(&f));
     result=f_close(&f);
@@ -377,11 +396,16 @@ static int file_truncate(const char *path,uint32_t bytes)
     if (!selected || !path) return IFS_FS_INVALID;
     FRESULT result=f_open(&f,path,FA_WRITE|FA_OPEN_EXISTING);
     if (result!=FR_OK) return fat_status(result);
+    FSIZE_t original=f_size(&f);
     int rc=growth_capacity(&f,(FSIZE_t)bytes);
     if(rc==IFS_FS_OK)rc=fat_status(prefer_contiguous(&f,(FSIZE_t)bytes));
     if(rc==IFS_FS_OK)rc=fat_status(f_lseek(&f,(FSIZE_t)bytes));
     if (rc==IFS_FS_OK && f_tell(&f)!=(FSIZE_t)bytes) rc=IFS_FS_NO_SPACE;
     if (rc==IFS_FS_OK) rc=fat_status(f_truncate(&f));
+    if(rc==IFS_FS_NO_SPACE && f_size(&f)>original){
+        FRESULT undone=rollback_growth(&f,original);
+        if(undone!=FR_OK)rc=fat_status(undone);
+    }
     if (rc==IFS_FS_OK) rc=fat_status(f_sync(&f));
     result=f_close(&f);
     if (result!=FR_OK) rc=fat_status(result);

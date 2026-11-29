@@ -188,17 +188,22 @@ static int fh_write(void *v,void *token,uint64_t off,const void *buf,uint32_t le
     if(!len)return IFS_FS_OK;
     FIL *f=&h->native.file;
     int capacity=growth_capacity(f,(FSIZE_t)off+len);if(capacity!=IFS_FS_OK)return capacity;
-    fh_dropmap(h);
+    fh_dropmap(h);FSIZE_t original=f_size(f);
     FRESULT fr=prefer_contiguous(f,(FSIZE_t)off+len);UINT actual=0;
     if(fr==FR_OK)fr=f_lseek(f,(FSIZE_t)off);
     if(fr==FR_OK && f_tell(f)!=(FSIZE_t)off){
-        fr=f_sync(f);return fr==FR_OK?IFS_FS_NO_SPACE:fat_status(fr);
+        fr=rollback_growth(f,original);if(fr==FR_OK)fr=f_sync(f);
+        return fr==FR_OK?IFS_FS_NO_SPACE:fat_status(fr);
     }
     if(fr==FR_OK)fr=f_write(f,buf,len,&actual);
     *written=actual;
+    if(fr==FR_OK && actual<len){
+        FSIZE_t keep=original;if(actual && off+actual>keep)keep=(FSIZE_t)(off+actual);
+        fr=rollback_growth(f,keep);
+    }
     FRESULT synced=f_sync(f);
     if(synced!=FR_OK){common_session.mutation_fault=1;return fat_status(synced);}
-    return fat_status(fr);
+    return fr==FR_OK && actual<len?IFS_FS_NO_SPACE:fat_status(fr);
 }
 static int fh_resize(void *v,void *token,uint64_t size)
 {
@@ -208,11 +213,12 @@ static int fh_resize(void *v,void *token,uint64_t size)
     if(size>UINT32_MAX)return IFS_FS_UNSUPPORTED;
     FIL *f=&h->native.file;
     int capacity=growth_capacity(f,(FSIZE_t)size);if(capacity!=IFS_FS_OK)return capacity;
-    fh_dropmap(h);
+    fh_dropmap(h);FSIZE_t original=f_size(f);
     FRESULT fr=prefer_contiguous(f,(FSIZE_t)size);
     if(fr==FR_OK)fr=f_lseek(f,(FSIZE_t)size);
     int clipped=fr==FR_OK && f_tell(f)!=(FSIZE_t)size;
     if(fr==FR_OK && !clipped)fr=f_truncate(f);
+    if(clipped){fr=rollback_growth(f,original);if(fr!=FR_OK)clipped=0;}
     FRESULT synced=f_sync(f);
     if(synced!=FR_OK){common_session.mutation_fault=1;return fat_status(synced);}
     return clipped?IFS_FS_NO_SPACE:fat_status(fr);
