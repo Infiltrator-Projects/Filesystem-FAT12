@@ -252,7 +252,7 @@ int main(int argc,char **argv){
     core=(const void*)ifs_fs_group_v2(a,IFS_FS_GROUP_CORE);vol=(const void*)ifs_fs_group_v2(a,IFS_FS_GROUP_VOLUME);
     allocation=(const void*)ifs_fs_group_v2(a,IFS_FS_GROUP_ALLOCATION);assert(core&&vol&&allocation);
     handles=(const void*)ifs_fs_group_v2(a,IFS_FS_GROUP_HANDLES);meta=(const void*)ifs_fs_group_v2(a,IFS_FS_GROUP_METADATA);
-    defrag=(const void*)ifs_fs_group_v2(a,IFS_FS_GROUP_DEFRAG);deleted=(const void*)ifs_fs_group_v2(a,IFS_FS_GROUP_DELETED_RECOVERY);assert(handles&&meta&&defrag&&deleted);
+    defrag=(const void*)ifs_fs_group_v2(a,IFS_FS_GROUP_DEFRAG);deleted=ifs_fs_deleted_recovery_v2(a);media=ifs_fs_volume_media_v2(a);assert(handles&&meta&&defrag&&deleted);
     if(argc==5)repair_image(argv[3],argv[4]);
     else if(argc==6)exchange(argv[3],argv[4],argv[5]);
     else if(!strcmp(argv[3],"--metrics"))metrics();
