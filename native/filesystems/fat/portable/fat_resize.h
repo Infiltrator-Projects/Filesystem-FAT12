@@ -37,7 +37,7 @@ static int fr_resize(void *context,uint64_t bytes,uint32_t flags)
     uint64_t errors=0;
     rc=common_v2_check(context,0,&errors);
     if(rc!=IFS_FS_OK || errors)return rc==IFS_FS_OK?IFS_FS_CORRUPT:rc;
-    uint8_t boot[4096],header[4096],verify[4096];
+    uint8_t boot[4096],header[4096],verify[4096];uint32_t old_identity=0;
     rc=fj_read(h,&g,0,boot);if(rc!=IFS_FS_OK)return rc;
     if(fj_u16(boot+11)!=sector || boot[21]!=0xf8u)
         return IFS_FS_UNSUPPORTED; /* fixed historical floppy geometry */
@@ -45,9 +45,8 @@ static int fr_resize(void *context,uint64_t bytes,uint32_t flags)
         /* Keep one valid old/new identity throughout publication. On
          * mixed physical sectors the legacy pair is not independent. */
         if(!fj_writable(h,&g))return IFS_FS_UNSUPPORTED;
-        uint32_t identity=0;
-        rc=fj_identity(h,&g,&identity);if(rc!=IFS_FS_OK)return rc;
-        rc=fj_select(h,&g,identity,header);if(rc!=IFS_FS_OK)return rc;
+        rc=fj_identity(h,&g,&old_identity);if(rc!=IFS_FS_OK)return rc;
+        rc=fj_select(h,&g,old_identity,header);if(rc!=IFS_FS_OK)return rc;
         if(fj_u32(header+12))return IFS_FS_BUSY;
     }
     uint8_t *fat=h->allocate(h->context,table_bytes);
@@ -97,6 +96,9 @@ static int fr_resize(void *context,uint64_t bytes,uint32_t flags)
      * then its primary record. An interruption between durable stages
      * leaves at least one header matching the committed BPB. */
     if(common_session.journal_present){
+        /* Restore both old identity records first: a previously torn
+         * primary must not make replacing the secondary unsafe. */
+        rc=fj_clear(h,&g,old_identity);if(rc!=IFS_FS_OK)goto fault;
         rc=fj_write(h,&g,2,header);if(rc!=IFS_FS_OK)goto fault;
         rc=fj_flush(h);if(rc!=IFS_FS_OK)goto fault;
     }

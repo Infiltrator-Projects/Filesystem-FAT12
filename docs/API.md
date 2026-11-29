@@ -81,3 +81,7 @@ Ordered FAT relocation, chain repair, orphan recovery and retirement can operate
 ### Native fixed-layout volume resize
 
 Common V2 VOLUME.resize changes the managed BPB length within the authenticated host extent. It requires a clean exclusive mounted volume without open handles or relocation plans. The FAT width, allocation-unit size, root directory and FAT offsets remain unchanged. Shrinking refuses allocated or retired clusters above the requested boundary; growth initializes newly exposed entries only if the existing FAT capacity is sufficient. The host, not the provider, owns partition table changes. Fixed historical floppy layouts and resizing that would require shifting the data region or changing the FAT width are unsupported. Journal-bearing media require equal logical and physical sectors for the old/new identity transition; legacy FAT without a journal uses durable ordered BPB publication. No whole-device power-loss atomicity is claimed.
+
+### Format-time media qualification
+
+FORMAT_PROFILE.get_choice advertises IFS_FS_FORMAT_SCAN_BAD_UNITS. When explicitly requested, VOLUME.format reads every allocation unit of the previewed native geometry, retries failed reads once and records confirmed unreadable clusters. Cancellation during the scan leaves the original media untouched. The new boot sector is withheld while the freshly created FAT copies are marked and verified; only then is the BPB published. The operation does not assume physical power-loss atomicity. Unknown format flags are rejected.

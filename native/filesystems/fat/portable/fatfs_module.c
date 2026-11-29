@@ -11,6 +11,7 @@
 #include "infiltratr/filesystem_module_v2.h"
 #include "infiltratr/filesystem_media_v2.h"
 #include "infiltratr/filesystem_deleted_v2.h"
+#include "infiltratr/filesystem_format_choices_v2.h"
 #include <string.h>
 #include <stdatomic.h>
 #include "fat12_journal.h"
@@ -79,6 +80,9 @@ static uint32_t fat_repair_copy;
 static int format_preview;
 static int preview_boot_seen;
 static uint8_t preview_boot[512];
+/* Non-NULL only while the exclusive formatter defers publishing a BPB. */
+static uint8_t *format_boot_target;
+static int format_boot_captured;
 /* A bounded, mount-local sequential directory cursor. Never retain a
  * FatFs directory across a media mutation or a native detach. */
 static DIR listing_dir;
@@ -156,6 +160,11 @@ DRESULT disk_write(BYTE pdrv, const BYTE *src, LBA_t sector, UINT count)
             for (unsigned i=0;i<sizeof preview_boot;++i) preview_boot[i]=src[i];
             preview_boot_seen=1;
         }
+        return RES_OK;
+    }
+    if(format_boot_target && sector==0){
+        if(count!=1u)return RES_PARERR;
+        memcpy(format_boot_target,src,device.sector_bytes);format_boot_captured=1;
         return RES_OK;
     }
     fat_read_ahead_count=0;allocation_verified=0;
@@ -540,7 +549,7 @@ static int preview_matches_format(void)
     if (sectors<=overhead || sectors>device.partition_bytes/bytes) return 0;
     clusters=(sectors-overhead)/sectors_per_cluster;
 #if IFS_FATFS_ONLY == 12
-    return clusters>0u && clusters<4085u;
+    return clusters>32u && clusters<4085u;
 #else
     /* FatFs classifies exactly 4085 clusters as FAT12, while Linux and
      * EDK2 classify it as FAT16. Reject that ambiguous boundary BEFORE any
@@ -548,13 +557,91 @@ static int preview_matches_format(void)
     return clusters>4085u && clusters<65525u;
 #endif
 }
-static int format_volume(const IfsFatfsIo *io,uint32_t cluster_bytes,const char *label,
-                         uint32_t roots,uint32_t copies)
+/* Determine the real allocation domain from the non-mutating formatter
+ * preview, not from a nominal floppy or hard-disk size. Scan every data
+ * allocation unit before destructive formatting; retry failed reads once
+ * so transient transport failures do not immediately retire storage. */
+static int format_scan_bad(const IfsFsHostRuntimeV2 *h,uint8_t **bad,
+                           uint32_t *clusters,uint32_t *bad_count)
 {
-    uint8_t work[4096];
+    const uint32_t sector=device.sector_bytes,unit=(uint32_t)preview_boot[13]*sector;
+    uint32_t total=boot16(19);if(!total)total=boot32(32);
+    const uint64_t base=((uint64_t)boot16(14)+(uint64_t)preview_boot[16]*boot16(22)+
+        ((uint64_t)boot16(17)*32u+sector-1u)/sector)*sector;
+    if(!unit || base>=(uint64_t)total*sector)return IFS_FS_CORRUPT;
+    *clusters=(uint32_t)(((uint64_t)total*sector-base)/unit);
+    *bad_count=0;
+    uint8_t *bits=h->allocate(h->context,(*clusters+7u)/8u);
+    uint8_t *scratch=h->allocate(h->context,unit);
+    if(!bits || !scratch){
+        if(bits)h->release(h->context,bits);
+        if(scratch)h->release(h->context,scratch);
+        return IFS_FS_NO_MEMORY;
+    }
+    memset(bits,0,(*clusters+7u)/8u);
+    int rc=IFS_FS_OK;
+    for(uint32_t n=0;n<*clusters;++n){
+        if(h->cancelled && h->cancelled(h->context)){rc=IFS_FS_BUSY;break;}
+        const uint64_t at=base+(uint64_t)n*unit;
+        rc=ifs_fs_host_read_bytes_v2(h,at,scratch,unit);
+        if(rc==IFS_FS_IO_ERROR)rc=ifs_fs_host_read_bytes_v2(h,at,scratch,unit);
+        if(rc==IFS_FS_IO_ERROR){bits[n/8u]|=(uint8_t)(1u<<(n%8u));++*bad_count;rc=IFS_FS_OK;}
+        if(rc!=IFS_FS_OK)break;
+    }
+    h->release(h->context,scratch);
+    if(rc==IFS_FS_OK && *bad_count==*clusters)rc=IFS_FS_NO_SPACE;
+    if(rc==IFS_FS_OK)*bad=bits;else h->release(h->context,bits);
+    return rc;
+}
+/* The real formatter has written its new FATs and root but the boot
+ * sector is still withheld. Encode every confirmed unreadable cluster
+ * in every FAT copy, preserving its adjacent packed nibble, then flush
+ * and read back the allocation tables before publishing the new BPB. */
+static int format_mark_bad(const IfsFsHostRuntimeV2 *h,const uint8_t *bad,uint32_t clusters)
+{
+    const uint32_t sector=device.sector_bytes,span=boot16(22)*sector;
+    const uint64_t base=(uint64_t)boot16(14)*sector;
+    uint8_t *table=h->allocate(h->context,span);
+    if(!table)return IFS_FS_NO_MEMORY;
+    uint8_t verify[4096];int rc=IFS_FS_OK;
+    for(uint32_t copy=0;copy<preview_boot[16];++copy){
+        const uint64_t at=base+(uint64_t)copy*span;
+        rc=ifs_fs_host_read_bytes_v2(h,at,table,span);if(rc!=IFS_FS_OK)break;
+        for(uint32_t n=0;n<clusters;++n){
+            if(!(bad[n/8u]&(1u<<(n%8u))))continue;
+            uint32_t c=n+2u;
+#if IFS_FATFS_ONLY == 12
+            uint32_t off=c+c/2u;
+            if(off+2u>span){rc=IFS_FS_CORRUPT;goto done;}
+            uint32_t old=fj_u16(table+off);
+            fj_p16(table+off,c&1u?(old&15u)|0xff70u:(old&0xf000u)|0xff7u);
+#else
+            if(c*2u+2u>span){rc=IFS_FS_CORRUPT;goto done;}
+            fj_p16(table+c*2u,0xfff7u);
+#endif
+        }
+        rc=ifs_fs_host_write_bytes_v2(h,at,table,span);if(rc!=IFS_FS_OK)break;
+        if(h->flush(h->context)){rc=IFS_FS_IO_ERROR;break;}
+        for(uint32_t off=0;off<span;off+=sector){
+            rc=ifs_fs_host_read_bytes_v2(h,at+off,verify,sector);
+            if(rc!=IFS_FS_OK)goto done;
+            if(memcmp(verify,table+off,sector)){rc=IFS_FS_IO_ERROR;goto done;}
+        }
+    }
+done:
+    h->release(h->context,table);return rc;
+}
+
+static int format_volume(const IfsFatfsIo *io,uint32_t cluster_bytes,const char *label,
+                         uint32_t roots,uint32_t copies,uint32_t flags)
+{
+    uint8_t work[4096],boot_image[4096];
+    uint8_t *bad=NULL;uint32_t clusters=0,bad_count=0;
+    const IfsFsHostRuntimeV2 *h=io?io->user:NULL;
+    int result=IFS_FS_IO_ERROR;
     MKFS_PARM options={FM_FAT|FM_SFD,(BYTE)(copies?copies:2u),1u,(UINT)(roots?roots:512u),0u};
-    int good=0;
-    if (bound || selected || !io) return -1;
+    if (bound || selected) return IFS_FS_BUSY;
+    if(!io || !h)return IFS_FS_INVALID;
     device=*io;
     bound=1;
     if (!sector_valid() || f_setcp(short_codepage)!=FR_OK) goto done;
@@ -587,26 +674,43 @@ static int format_volume(const IfsFatfsIo *io,uint32_t cluster_bytes,const char 
             candidate*=2u;
         }
     }
-    if (!preview_ok) goto done;
+    if (!preview_ok){result=IFS_FS_UNSUPPORTED;goto done;}
     format_preview=0;
+    if(flags&IFS_FS_FORMAT_SCAN_BAD_UNITS){
+        result=format_scan_bad(h,&bad,&clusters,&bad_count);
+        if(result!=IFS_FS_OK)goto done;
+        result=IFS_FS_IO_ERROR;
+    }
     /* Invalidate any old commit records before publishing a new BPB. A
      * failed reformat must never replay transactions from the old volume. */
     memset(work,0,device.sector_bytes);
     if(disk_write(0,work,1u,1u)!=RES_OK ||
        disk_write(0,work,2u,1u)!=RES_OK ||
        disk_ioctl(0,CTRL_SYNC,NULL)!=RES_OK)goto done;
-    if (f_mkfs("0:",&options,work,sizeof work)!=FR_OK) goto done;
+    if(bad){format_boot_target=boot_image;format_boot_captured=0;}
+    FRESULT formatted=f_mkfs("0:",&options,work,sizeof work);
+    format_boot_target=NULL;
+    if(formatted!=FR_OK)goto done;
+    if(bad){
+        if(!format_boot_captured || memcmp(boot_image+11,preview_boot+11,25u)){
+            result=IFS_FS_CORRUPT;goto done;
+        }
+        if(bad_count){result=format_mark_bad(h,bad,clusters);if(result!=IFS_FS_OK)goto done;}
+        result=IFS_FS_IO_ERROR;
+        if(disk_write(0,boot_image,0,1)!=RES_OK || disk_ioctl(0,CTRL_SYNC,NULL)!=RES_OK)goto done;
+    }
     /* Confirm that the completed on-media result is the named variant. */
     if (f_mount(&volume,"0:",1)!=FR_OK || volume.fs_type!=REQUIRED_FS ||
         volume.n_fatent<3u || !mounted_bounds_valid())
         goto done;
     if (label && label[0] && f_setlabel(label)!=FR_OK) goto done;
-    good=1;
+    result=IFS_FS_OK;
 done:
-    format_preview=0;
+    format_preview=0;format_boot_target=NULL;format_boot_captured=0;
+    if(bad)h->release(h->context,bad);
     (void)f_mount(0,"0:",0);
     bound=0;
-    return good?0:-1;
+    return result;
 }
 static int set_attributes(const char *path,uint8_t attributes,uint8_t mask)
 {
@@ -804,7 +908,7 @@ static int common_format(const IfsFsHostRuntimeV2 *host, uint32_t variant,
         !host->write_at || !host->flush)
         return IFS_FS_ACCESS;
     if (selected || bound) return IFS_FS_BUSY;
-    if (flags) return IFS_FS_UNSUPPORTED;
+    if (flags&~IFS_FS_FORMAT_SCAN_BAD_UNITS) return IFS_FS_UNSUPPORTED;
     if (variant != 12u) return IFS_FS_UNSUPPORTED;
     uint32_t format_geometry[3]={0};
     int cp_rc=common_select_codepage(host,format_geometry);if(cp_rc!=IFS_FS_OK)return cp_rc;
@@ -826,7 +930,8 @@ static int common_format(const IfsFsHostRuntimeV2 *host, uint32_t variant,
     io.write_at = common_write;
     io.flush = common_flush;
     io.fat_timestamp = common_timestamp;
-    if(format_volume(&io,format_geometry[0],volume_label,format_geometry[1],format_geometry[2])!=0)return IFS_FS_IO_ERROR;
+    int format_rc=format_volume(&io,format_geometry[0],volume_label,format_geometry[1],format_geometry[2],flags);
+    if(format_rc!=IFS_FS_OK)return format_rc;
     IfsClassicFatVolume geometry;
     IfsFatV2ProbeIo probe_io={host,IFS_FS_OK};
     IfsClassicFatIo input={common_probe_read,&probe_io,host->volume_bytes};
@@ -1829,7 +1934,7 @@ static int default_format_profile(IfsFsFormatProfileV2 *p)
         .structure_bytes=sizeof(*p), .flags=IFS_FS_FORMAT_REQUIRE_CHECK|IFS_FS_FORMAT_ACCEPTS_LABEL,
         .format_variant=12u, .probe_variant=12u,
         .layout=IFS_FS_LAYOUT_MULTI_EXTENT,
-        .minimum_bytes=160ull*1024u,
+        .minimum_bytes=131ull*512u, /* 33 clusters, default root and reserved region */
         .recommended_bytes=255ull*1024u*1024u,
         /* The upper bound depends on the selected logical sector and
          * cluster geometry; the formatter checks the exact BPB. */
@@ -1837,10 +1942,21 @@ static int default_format_profile(IfsFsFormatProfileV2 *p)
     };
     return IFS_FS_OK;
 }
-static const IfsFsFormatProfileOpsV2 format_profile_ops={
-    .header={IFS_FS_GROUP_ABI_V2,sizeof(IfsFsFormatProfileOpsV2),
+static int fat_format_choice(uint32_t index,IfsFsFormatChoiceV2 *choice)
+{
+    if(!choice || choice->structure_bytes<sizeof(*choice))return IFS_FS_INVALID;
+    if(index)return IFS_FS_END;
+    *choice=(IfsFsFormatChoiceV2){.structure_bytes=sizeof(*choice),
+        .supported_format_flags=IFS_FS_FORMAT_SCAN_BAD_UNITS,
+        .alternate_probe_variant=12u,.profile={.structure_bytes=sizeof(IfsFsFormatProfileV2)}};
+    int rc=default_format_profile(&choice->profile);
+    if(rc==IFS_FS_OK)memcpy(choice->name,"FAT12 native geometry",sizeof("FAT12 native geometry"));
+    return rc;
+}
+static const IfsFsFormatChoicesOpsV2 format_profile_ops={
+    .base={.header={IFS_FS_GROUP_ABI_V2,sizeof(IfsFsFormatChoicesOpsV2),
              IFS_FS_GROUP_FORMAT_PROFILE,0u,IFS_FS_FORMAT_PROFILE_DEFAULT},
-    .get_default=default_format_profile
+    .get_default=default_format_profile},.get_choice=fat_format_choice
 };
 /* Classic FAT stores civil timestamps, not POSIX ownership or change time.
  * Apply the same civil-time offset as common_timestamp; zero marks an absent
@@ -2139,7 +2255,7 @@ static const IfsFsGroupHeaderV2 *common_v2_query(
     if (id==IFS_FS_GROUP_VOLUME) return &common_v2_volume.inodes.names.identity.media.volume.header;
     if (id==IFS_FS_GROUP_DEFRAG) return &common_v2_defrag.header;
     if(id==IFS_FS_GROUP_ALLOCATION)return &common_allocation.header;
-    if(id==IFS_FS_GROUP_FORMAT_PROFILE)return &format_profile_ops.header;
+    if(id==IFS_FS_GROUP_FORMAT_PROFILE)return &format_profile_ops.base.header;
     return NULL;
 }
 static const IfsFsModuleApiV2 common_v2_api={
