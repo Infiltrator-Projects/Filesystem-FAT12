@@ -223,6 +223,57 @@ cleanup:
     return rc;
 }
 
+/* Independently encoded short-only names from foreign FAT media. The
+ * provider may not guess the codepage from the boot sector or reinterpret
+ * the OEM name as UTF-8. The host option is local to each mount. */
+static int codepage_regression(const IfsFsModuleApiV2 *api,IfsFsHostRuntimeV2 *io,Disk *disk)
+{
+    const IfsFsCoreOpsV2 *fs=(const void*)ifs_fs_group_v2(api,IFS_FS_GROUP_CORE);
+    const IfsFsVolumeOpsV2 *vol=(const void*)ifs_fs_group_v2(api,IFS_FS_GROUP_VOLUME);
+    static const uint16_t pages[]={437,720,737,771,775,850,852,855,857,860,861,
+        862,863,864,865,866,869,932,936,949,950};
+    IfsFsVolumeInfoV2 info={.structure_bytes=sizeof(info)};
+    IfsFsHostRuntimeV2 selected=*io;void *session=NULL;
+    if(vol->format(io,12u,NULL,0u)!=IFS_FS_OK)return 1;
+    for(unsigned k=0;k<sizeof pages/sizeof pages[0];++k){
+        selected.legacy_codepage=pages[k];
+        if(fs->mount(&selected,&session,&info)!=IFS_FS_OK ||
+           fs->unmount(session)!=IFS_FS_OK)return 1;
+    }
+    selected.legacy_codepage=99999u;unsigned writes=disk->writes;
+    if(vol->format(&selected,12u,NULL,0u)!=IFS_FS_UNSUPPORTED ||
+       fs->mount(&selected,&session,&info)!=IFS_FS_UNSUPPORTED ||
+       disk->writes!=writes)return 1;
+    const struct {uint16_t cp;uint8_t raw[4];uint32_t length;const char *name;} fixtures[]={
+        {850,{0x9d,0,0,0},1,"\xc3\x98.TXT"},
+        {932,{0x93,0xfa,0x96,0x7b},4,"\xe6\x97\xa5\xe6\x9c\xac.TXT"}
+    };
+    for(unsigned k=0;k<sizeof fixtures/sizeof fixtures[0];++k){
+        uint8_t boot[512],entry[32]={0};char path[64],name[768];
+        selected.legacy_codepage=fixtures[k].cp;
+        if(vol->format(&selected,12u,NULL,0u)!=IFS_FS_OK ||
+           pread(disk->fd,boot,512u,0)!=512)return 1;
+        uint64_t root=(uint64_t)(read16(boot+14)+boot[16]*read16(boot+22))*512u;
+        memset(entry,' ',11u);memcpy(entry,fixtures[k].raw,fixtures[k].length);
+        memcpy(entry+8u,"TXT",3u);entry[11]=0x20u;
+        if(pwrite(disk->fd,entry,sizeof entry,(off_t)root)!=(ssize_t)sizeof entry ||
+           fsync(disk->fd)!=0)return 1;
+        path[0]='/';strcpy(path+1,fixtures[k].name);
+        IfsFsEntryV2 item={.structure_bytes=sizeof(item),.name=name,.name_capacity=sizeof(name)};
+        if(fs->mount(&selected,&session,&info)!=IFS_FS_OK ||
+           fs->stat(session,path,&item)!=IFS_FS_OK ||
+           fs->directory_entry(session,"/",0u,&item)!=IFS_FS_OK ||
+           strcmp(item.name,fixtures[k].name) ||
+           fs->write(session,path,0u,"x",1u)!=IFS_FS_OK ||
+           fs->unmount(session)!=IFS_FS_OK)return 1;
+        char value=0;
+        if(fs->mount(&selected,&session,&info)!=IFS_FS_OK ||
+           fs->read(session,path,0u,&value,1u)!=IFS_FS_OK || value!='x' ||
+           fs->unmount(session)!=IFS_FS_OK)return 1;
+    }
+    return 0;
+}
+
 int main(int argc,char **argv)
 {
     const int floppy_only=argc==5 && strcmp(argv[4],"--floppy-only")==0;
@@ -603,6 +654,7 @@ int main(int argc,char **argv)
        fs->unmount(session)!=IFS_FS_OK || flush(&disk)!=0)
         return fail("enumerate/delete/final integrity");
 
+    if(codepage_regression(api,&io,&disk)!=0)return fail("foreign OEM codepage compatibility");
     if(relocation_regression(api,&io,&disk)!=0)return fail("durable native relocation qualification");
 
     /* The existing 512-byte FAT filesystem also runs over a strict 4 KiB

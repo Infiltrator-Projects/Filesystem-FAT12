@@ -50,6 +50,7 @@ static IfsFatfsIo device;
 static FATFS volume;
 static int selected;
 static int bound;
+static uint16_t short_codepage=437u;
 static int format_preview;
 static int preview_boot_seen;
 static uint8_t preview_boot[512];
@@ -155,7 +156,8 @@ static int attach(const IfsFatfsIo *io)
     if (bound || selected || !io) return -1;
     device = *io;
     bound = 1;
-    if (!sector_valid() || f_mount(&volume, "0:", 1) != FR_OK ||
+    if (!sector_valid() || f_setcp(short_codepage)!=FR_OK ||
+        f_mount(&volume, "0:", 1) != FR_OK ||
         volume.fs_type != REQUIRED_FS || volume.n_fatent<3u ||
         !mounted_bounds_valid() ||
 #if IFS_FATFS_ONLY == 12
@@ -397,7 +399,7 @@ static int format_volume(const IfsFatfsIo *io,uint32_t cluster_bytes,const char 
     if (bound || selected || !io) return -1;
     device=*io;
     bound=1;
-    if (!sector_valid()) goto done;
+    if (!sector_valid() || f_setcp(short_codepage)!=FR_OK) goto done;
     if (cluster_bytes && (cluster_bytes<device.sector_bytes ||
         cluster_bytes>(uint64_t)device.sector_bytes*128u ||
         (cluster_bytes & (cluster_bytes-1u)))) goto done;
@@ -592,6 +594,17 @@ static uint32_t common_timestamp(void *context)
            ((day_seconds/3600u)<<11)|(((day_seconds/60u)%60u)<<5)|
            ((day_seconds%60u)/2u);
 }
+/* FAT does not store its OEM codepage. Select it from the optional
+ * Common V2 host suffix, with CP437 as the documented legacy default.
+ * No selection survives into a subsequent unrelated mount. */
+static int common_select_codepage(const IfsFsHostRuntimeV2 *host)
+{
+    uint32_t page=ifs_fs_host_legacy_codepage_v2(host);
+    if(!page)page=437u;
+    if(page>UINT16_MAX || f_setcp((WORD)page)!=FR_OK)return IFS_FS_UNSUPPORTED;
+    short_codepage=(uint16_t)page;
+    return IFS_FS_OK;
+}
 static int common_format(const IfsFsHostRuntimeV2 *host, uint32_t variant,
                          const char *volume_label, uint32_t flags)
 {
@@ -605,6 +618,7 @@ static int common_format(const IfsFsHostRuntimeV2 *host, uint32_t variant,
     if (selected || bound) return IFS_FS_BUSY;
     if (flags) return IFS_FS_UNSUPPORTED;
     if (variant != 12u) return IFS_FS_UNSUPPORTED;
+    int cp_rc=common_select_codepage(host);if(cp_rc!=IFS_FS_OK)return cp_rc;
     if (volume_label && volume_label[0]) {
         unsigned n=0u;
         while(n<=44u && volume_label[n]) ++n;
@@ -729,6 +743,7 @@ static int common_mount(const IfsFsHostRuntimeV2 *host, void **context,
     input.device_bytes=host->volume_bytes;
     if (ifs_classic_fat_probe(&input,&geometry)!=0)
         return probe_io.error==IFS_FS_OK?IFS_FS_NOT_FOUND:probe_io.error;
+    int cp_rc=common_select_codepage(host);if(cp_rc!=IFS_FS_OK)return cp_rc;
     int journal_present=0;uint64_t recovered=0u;
     int journal_rc=fj_mount(host,&geometry,&journal_present,&recovered);
     if(journal_rc!=IFS_FS_OK)return journal_rc;
