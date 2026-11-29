@@ -269,6 +269,15 @@ int main(void)
     CHECK(handles->open(mounted,"/UPPER.BIN",IFS_FS_OPEN_READ,&file_handle)==IFS_FS_OK);
     CHECK(handles->pread(mounted,file_handle,1023u,&last_byte,1u,&got)==IFS_FS_OK && got==1u && last_byte==0x72u);
     CHECK(handles->close(mounted,file_handle)==IFS_FS_OK);
+    IfsFsAllocationRangeV2 upper_ranges[4]={0};
+    uint32_t upper_count=0;
+    CHECK(allocation->map(mounted,(27u+0xff4u-2u)*SECTOR,
+                          upper_ranges,4u,&upper_count)==IFS_FS_OK);
+    CHECK(upper_count && upper_ranges[0].state==IFS_FS_SPACE_ALLOCATED &&
+          upper_ranges[0].length==1024u);
+    void *upper_plan=NULL;
+    CHECK(defrag->plan(mounted,"/",0u,&upper_plan)==IFS_FS_OK && upper_plan);
+    defrag->release_plan(mounted,upper_plan);
     CHECK(core->unmount(mounted)==IFS_FS_OK);
     puts("FAT12-STRICT-COMMON-V2-NATIVE-ROUNDTRIP-PASS");
     return 0;

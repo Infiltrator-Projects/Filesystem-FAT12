@@ -10,7 +10,9 @@ Classify by data-cluster count below 4,085, not by the text label in the boot se
 
 ## 3. Common V2 implementation and capabilities
 
-Common V2 covers filesystem read/write, volume query, sync, integrity checks, exclusive mirror repair and explicitly sized formatting through the selected FAT engine. Native namespace and capacity errors must not be collapsed into format rejection. BOOT uses the same SO through a bounded read-only host; dedicated relocation and recovery remain separately qualified. The canonical entry point is `infiltrator_filesystem_api_v2`. Consumers must negotiate the actual profile and operation masks and use bounded, partition-relative host I/O. A source-level callback does not by itself establish that every format variant or host profile is qualified.
+Common V2 covers filesystem read/write, volume query, sync, integrity checks, exclusive mirror repair and explicitly sized formatting through the selected FAT engine. Native namespace and capacity errors must not be collapsed into format rejection. BOOT uses the same SO through a bounded read-only host; relocation and recovery are exposed through the Common V2 DEFRAG group; each operation requires its applicable host contract. The canonical entry point is `infiltrator_filesystem_api_v2`. Consumers must negotiate the actual profile and operation masks and use bounded, partition-relative host I/O. A source-level callback does not by itself establish that every format variant or host profile is qualified.
+
+The native allocation domain is derived from the BPB cluster count. At maximum FAT12 geometry, cluster numbers through `0xFF5` are valid links; out-of-domain reserved markers, bad clusters and end-of-chain markers are distinguished.
 
 ## 4. Integrity, mutation, allocation and recovery
 

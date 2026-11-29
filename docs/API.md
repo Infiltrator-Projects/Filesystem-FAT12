@@ -3,9 +3,9 @@
 Applications and BOOT use `infiltrator_filesystem_api_v2`, defined by
 Common's `infiltratr/filesystem_module_v2.h`. The module supplies probe,
 mount, directory and file operations, formatting, integrity checking and
-restricted FAT mirror recovery. BOOT supplies a read-only host. The same
-file contains the dedicated Defragmenter interface for the qualified
-relocation and journal recovery operations.
+native FAT repair. BOOT supplies a read-only host. The canonical Common V2
+DEFRAG group supplies extent mapping, planning, execution, verification,
+recovery and plan release; no separate Defragmenter ABI is exported.
 
 The production read/write/format engine is the single FatFs implementation.
 The Common adapter calls its internal operations directly. The bounded
@@ -16,8 +16,10 @@ consistency validation and restricted secondary FAT repair; the previous
 The module allows only **one active mount per process** and operations must
 be serialised. Mutations require host-verified exclusive media ownership.
 Blank-device formatting requires an explicitly verified logical sector size.
-Formatting is not atomic on failure; mirror repair requires a valid
-primary FAT and never repairs arbitrary orphaned clusters or cross-links.
+Formatting is not atomic on failure. Mirror repair requires an independently
+consistent FAT copy and refuses ambiguous differing consistent copies.
+Native chain repair and lost-chain recovery operate under an exclusive,
+durable host lease and reject ambiguous or unsupported repairs.
 
 Generic kernel VFS execution, simultaneous volume sessions and complete
 power-failure recovery are independent **unfinished** engineering goals.
@@ -41,3 +43,15 @@ unfinished.
 Formatting continues to be performed only by the canonical SO, under
 exclusive media ownership and the existing physical-removable-media safety
 checks. Normal mounting must never format any medium.
+
+## Native compatibility limits
+
+Cluster links are valid from 2 through the BPB-derived maximum, including
+0xFF0–0xFF5 when within the volume. Bad (0xFF7), EOC (0xFF8–0xFFF), and
+out-of-domain reserved values remain distinct. Older DOS implementations may
+not support geometries near the FAT12/FAT16 threshold.
+
+FAT has no stored timezone; Common V2 carries Unix epoch nanoseconds but
+has no timezone offset. The provider uses a deterministic UTC civil-time
+mapping, preserving the FAT field precision. Local-time interpretation of
+foreign media needs a host-level timezone convention.
