@@ -291,6 +291,7 @@ int main(int argc,char **argv)
         fs->remove(session,"/CLOCK.TXT")!=IFS_FS_OK)
         return fail("native FAT timestamp must match host leap-day clock");
     {
+        const uint64_t empty_free=info.free_bytes;
         const IfsFsMetadataOpsV2 *meta=(const void*)ifs_fs_group_v2(api,IFS_FS_GROUP_METADATA);
         IfsFsMetadataV2 set={.structure_bytes=sizeof(set),.mask=IFS_FS_META_SET_TIMES,
             .created_ns=INT64_C(1709212456120000000),.modified_ns=INT64_C(1709212456000000000),
@@ -334,6 +335,19 @@ int main(int argc,char **argv)
            meta->get(session,"/META.TXT",&got)!=IFS_FS_OK || got.attributes!=0x22u ||
            fs->remove(session,"/META.TXT")!=IFS_FS_OK)
             return fail("native FAT DOS attributes through Common V2");
+        /* The previous mount snapshot included META.TXT's one allocated
+         * cluster. Prove deletion restored it; do not compare a stale
+         * snapshot against the now-empty volume or relax allocation checks. */
+        IfsFsVolumeInfoV2 cleaned={.structure_bytes=sizeof(cleaned)};
+        if(vol->query(session,&cleaned)!=IFS_FS_OK ||
+           cleaned.free_bytes!=info.free_bytes+info.block_bytes ||
+           cleaned.free_bytes!=empty_free ||
+           fs->unmount(session)!=IFS_FS_OK)
+            return fail("metadata cleanup must reclaim the allocated cluster");
+        session=NULL;info.structure_bytes=sizeof info;
+        if(fs->mount(&io,&session,&info)!=IFS_FS_OK ||
+           info.free_bytes!=empty_free)
+            return fail("metadata cleanup must persist across remount");
     }
     {
         IfsFsVolumeInfoV2 current={0};
