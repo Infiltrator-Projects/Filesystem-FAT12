@@ -20,6 +20,7 @@ typedef struct {
     uint8_t sectors_per_cluster,fat_copies;
 } IfsClassicFatVolume;
 int ifs_classic_fat_probe(const IfsClassicFatIo *,IfsClassicFatVolume *);
+int ifs_classic_fat_probe_dos1(const IfsClassicFatIo *,IfsClassicFatVolume *);
 int ifs_classic_fat_check(const IfsClassicFatIo *,const IfsClassicFatVolume *,
                           uint32_t *);
 typedef int (*IfsClassicFatWriteAt)(void *,uint64_t,const void *,uint32_t);

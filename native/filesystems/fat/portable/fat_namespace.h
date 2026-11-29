@@ -333,7 +333,7 @@ static int ns_scan(void *context,int repair,uint64_t *errors)
         if(all.names)h->release(h->context,all.names);
         if(rc!=IFS_FS_OK)goto done;
     }
-    if(s.labels==1u && s.boot[38]==0x29u && memcmp(s.boot+43,s.root_label,11)){
+    if(s.labels==1u && fj_u16(s.boot+11)==s.g.bytes_per_sector && s.boot[38]==0x29u && memcmp(s.boot+43,s.root_label,11)){
         ++s.errors;
         uint8_t fixed[32];memcpy(fixed,s.boot+32,32);memcpy(fixed+11,s.root_label,11);
         rc=ns_stage(&s,32,s.boot+32,fixed);if(rc!=IFS_FS_OK)goto done;

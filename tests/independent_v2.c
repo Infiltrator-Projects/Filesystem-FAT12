@@ -353,6 +353,49 @@ static int discard_record(void *ctx,uint64_t at,uint64_t bytes)
 /* A dirty writable lease must survive an unclean close. The flag is
  * cleared only after a checked durable clean unmount, never on read-only
  * access. An unrelated state bit and journal identity must survive. */
+/* Four real historical static layouts, without a BPB or modern boot
+ * signature. The boot code must survive both reads and native writes. */
+static void dos1_suite(unsigned width)
+{
+    if(width!=12u)return;
+    static const struct {unsigned sectors,roots,spc,fat,media;} layouts[]={
+        {320,64,1,1,0xfe},{360,64,1,2,0xfc},{640,112,2,1,0xff},{720,112,2,2,0xfd}
+    };
+    for(unsigned n=0;n<4;++n){
+        Image i={.bytes=layouts[n].sectors*512u,.sector=512};
+        i.p=calloc(1,i.bytes);REQUIRE(i.p);
+        i.p[0]=0xeb;i.p[1]=0x3c;i.p[2]=0x90;
+        /* Arbitrary old bootstrap bytes at the modern state/signature
+         * offsets are not an extended BPB and must never be altered. */
+        i.p[37]=0xa4;i.p[38]=0x29;i.p[43]=0x7b;
+        for(unsigned k=0;k<2;++k){
+            unsigned char *fat=i.p+(1u+k*layouts[n].fat)*512u;
+            fat[0]=(unsigned char)layouts[n].media;fat[1]=fat[2]=255;
+            fat[3]=255;fat[4]=15; /* cluster 2 EOC */
+        }
+        unsigned root=1u+2u*layouts[n].fat,data=root+layouts[n].roots/16u;
+        unsigned char *e=i.p+root*512u;
+        memcpy(e,"ORIGINALTXT",11);e[11]=0x20;e[26]=2;e[28]=3;
+        memcpy(i.p+data*512u,"DOS",3);
+        unsigned char boot[512];memcpy(boot,i.p,512);
+        IfsFsHostRuntimeV2 h=host(&i);
+        uint32_t variant=0;OK(fs->probe(&h,&variant));REQUIRE(variant==12);
+        IfsFsVolumeInfoV2 info={.structure_bytes=sizeof info};void *v=NULL;
+        OK(fs->mount(&h,&v,&info));REQUIRE(info.block_bytes==layouts[n].spc*512u);
+        char b[3];OK(fs->read(v,"/ORIGINAL.TXT",0,b,3));REQUIRE(!memcmp(b,"DOS",3));
+        OK(fs->create(v,"/NEW.TXT",IFS_FS_ENTRY_FILE));OK(fs->write(v,"/NEW.TXT",0,"NEW",3));
+        OK(vol->set_label(v,"DOSONE"));
+        uint64_t errors=99;OK(vol->check(v,0,&errors));REQUIRE(!errors);
+        OK(fs->unmount(v));REQUIRE(!memcmp(i.p,boot,512));
+        h.capabilities=IFS_FS_HOST_READ_ONLY;h.write_at=NULL;h.flush=NULL;
+        unsigned writes=i.writes;
+        OK(fs->mount(&h,&v,&info));OK(fs->read(v,"/NEW.TXT",0,b,3));REQUIRE(!memcmp(b,"NEW",3));
+        OK(fs->unmount(v));REQUIRE(i.writes==writes && !memcmp(i.p,boot,512));
+        i.p[512]^=1;REQUIRE(fs->probe(&h,&variant)==IFS_FS_NOT_FOUND);
+        free(i.p);
+    }
+    puts("ALL FOUR DOS 1.x BPB-LESS FLOPPY GEOMETRIES PASS");
+}
 static void boot_state_suite(Image *i,unsigned width)
 {
     IfsFsHostRuntimeV2 h=host(i);
@@ -496,7 +539,7 @@ int main(int argc,char **argv)
     Image i={.bytes=width==12u?1440u*1024u:16u*1024u*1024u,.sector=512};
     i.p=calloc(1,i.bytes);REQUIRE(i.p);
     int rc=0;
-    if(argc==3){model_suite(&i,width);maintenance_suite(&i,width,api);boot_state_suite(&i,width);}
+    if(argc==3){model_suite(&i,width);maintenance_suite(&i,width,api);boot_state_suite(&i,width);dos1_suite(width);}
     else if(!strcmp(argv[3],"namespace-audit"))rc=namespace_audit(&i,width,argv[4]);
     else {REQUIRE(!strcmp(argv[3],"native") || !strcmp(argv[3],"foreign"));exchange(&i,width,argv[3],argv[4]);}
     free(i.p);REQUIRE(!dlclose(lib));return rc;

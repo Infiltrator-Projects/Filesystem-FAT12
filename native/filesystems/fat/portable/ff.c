@@ -3491,6 +3491,9 @@ static UINT find_volume (	/* Returns BS status found in the hosting drive */
 /* Determine logical drive number and mount the volume if needed         */
 /*-----------------------------------------------------------------------*/
 
+#if IFS_FATFS_ONLY == 12
+extern int ifs_fatfs_native_dos1_geometry(FATFS *fs);
+#endif
 static FRESULT mount_volume (	/* FR_OK(0): successful, !=0: an error occurred */
 	const TCHAR** path,			/* Pointer to pointer to the path name (drive number) */
 	FATFS** rfs,				/* Pointer to pointer to the found filesystem object */
@@ -3544,6 +3547,10 @@ static FRESULT mount_volume (	/* FR_OK(0): successful, !=0: an error occurred */
 	if (SS(fs) > FF_MAX_SS || SS(fs) < FF_MIN_SS || (SS(fs) & (SS(fs) - 1))) return FR_DISK_ERR;
 #endif
 
+	/* DOS 1.x has native fixed geometry, rather than an on-disk BPB. */
+#if IFS_FATFS_ONLY == 12
+	if (ifs_fatfs_native_dos1_geometry(fs)) { fmt = FS_FAT12; goto classic_mounted; }
+#endif
 	/* Find an FAT volume on the hosting drive */
 	fmt = find_volume(fs, LD2PT(vol));
 	if (fmt == 4) return FR_DISK_ERR;		/* An error occurred in the disk I/O layer */
@@ -3696,6 +3703,9 @@ static FRESULT mount_volume (	/* FR_OK(0): successful, !=0: an error occurred */
 #endif	/* !FF_FS_READONLY */
 	}
 
+#if IFS_FATFS_ONLY == 12
+classic_mounted:
+#endif
 	fs->fs_type = (BYTE)fmt;/* FAT sub-type (the filesystem object gets valid) */
 	fs->id = ++Fsid;		/* Volume mount ID */
 
@@ -5740,7 +5750,7 @@ FRESULT f_getlabel (
 				break;
 
 			default:	/* FAT12/16 */
-				di = fs->win[BS_BootSig] == 0x29 ? BS_VolID : 0;
+				di = ld_16(fs->win + BPB_BytsPerSec) == SS(fs) && fs->win[BS_BootSig] == 0x29 ? BS_VolID : 0;
 			}
 			*vsn = di ? ld_32(fs->win + di) : 0;	/* Get VSN in the VBR */
 		}
@@ -5892,7 +5902,7 @@ FRESULT f_setlabel (
 
 	if (res == FR_OK && (fs->fs_type == FS_FAT12 || fs->fs_type == FS_FAT16)) {
 		res = move_window(fs, fs->volbase);
-		if (res == FR_OK && fs->win[BS_BootSig] == 0x29) {
+		if (res == FR_OK && ld_16(fs->win + BPB_BytsPerSec) == SS(fs) && fs->win[BS_BootSig] == 0x29) {
 			memcpy(fs->win + BS_VolLab, di ? dirvn : (const BYTE*)"NO NAME    ", 11);
 			fs->wflag = 1;
 			res = sync_fs(fs);

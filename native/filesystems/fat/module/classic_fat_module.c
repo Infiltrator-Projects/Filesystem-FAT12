@@ -41,12 +41,53 @@ static int bounded_read(const IfsClassicFatIo *io, uint64_t offset,
     return io->read_at(io->context, offset, dst, n) == 0 ? 0 : -1;
 }
 
+/* DOS 1.x predates the BIOS parameter block. Recognize only the four
+ * historical floppy sizes, a real bootstrap jump, a zero DOS 2.x BPB
+ * and the expected media/reserved entries in both allocation tables.
+ * No geometry inference for arbitrary or partially corrupted BPBs. */
+int ifs_classic_fat_probe_dos1(const IfsClassicFatIo *io,IfsClassicFatVolume *v)
+{
+#if IFS_CLASSIC_FAT_BITS == 12
+    static const struct {uint32_t sectors;uint16_t roots;uint8_t spc,fat,media;} layouts[]={
+        {320u,64u,1u,1u,0xfeu},{360u,64u,1u,2u,0xfcu},
+        {640u,112u,2u,1u,0xffu},{720u,112u,2u,2u,0xfdu}
+    };
+    uint8_t boot[512],first[3];
+    if(!v || bounded_read(io,0,boot,sizeof boot)!=0 ||
+       !((boot[0]==0xebu && boot[2]==0x90u) || boot[0]==0xe9u))return -1;
+    for(unsigned j=11u;j<28u;++j)if(boot[j])return -1;
+    for(unsigned j=0;j<sizeof layouts/sizeof layouts[0];++j){
+        if(io->device_bytes!=(uint64_t)layouts[j].sectors*512u)continue;
+        for(unsigned k=0;k<2u;++k){
+            if(bounded_read(io,(uint64_t)(1u+k*layouts[j].fat)*512u,first,sizeof first) ||
+               first[0]!=layouts[j].media || (first[1]&15u)!=15u ||
+               (((unsigned)first[1]>>4)|((unsigned)first[2]<<4))<0xff8u)return -1;
+        }
+        const uint32_t root=1u+2u*layouts[j].fat;
+        const uint32_t data=root+layouts[j].roots/16u;
+        IfsClassicFatVolume g={0};
+        g.volume_bytes=io->device_bytes;g.fat_offset=512u;
+        g.root_offset=(uint64_t)root*512u;g.data_offset=(uint64_t)data*512u;
+        g.cluster_bytes=512u*layouts[j].spc;
+        g.cluster_count=(layouts[j].sectors-data)/layouts[j].spc;
+        g.total_sectors=layouts[j].sectors;g.root_entries=layouts[j].roots;
+        g.bytes_per_sector=512u;g.sectors_per_fat=layouts[j].fat;
+        g.sectors_per_cluster=layouts[j].spc;g.fat_copies=2u;
+        *v=g;return 0;
+    }
+#else
+    (void)io;(void)v;
+#endif
+    return -1;
+}
 int ifs_classic_fat_probe(const IfsClassicFatIo *io, IfsClassicFatVolume *v)
 {
     uint8_t boot[512];
-    if (!v || bounded_read(io, 0, boot, sizeof boot) != 0 ||
-        boot[510] != 0x55u || boot[511] != 0xaau)
-        return -1;
+    if (!v || bounded_read(io, 0, boot, sizeof boot) != 0)return -1;
+#if IFS_CLASSIC_FAT_BITS == 12
+    if(!le16(boot+11))return ifs_classic_fat_probe_dos1(io,v);
+#endif
+    if(boot[510]!=0x55u || boot[511]!=0xaau)return -1;
     const uint32_t bps = le16(boot + 11);
     const uint32_t spc = boot[13];
     const uint32_t reserved = le16(boot + 14);

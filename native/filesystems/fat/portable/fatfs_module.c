@@ -149,6 +149,21 @@ DWORD get_fattime(void)
     return bound && device.fat_timestamp ?
            (DWORD)device.fat_timestamp(device.user) : 0u;
 }
+/* The historical geometry is consumed by the actual FatFs mount engine.
+ * No virtual BPB, substituted sector, or on-disk boot upgrade is needed. */
+int ifs_fatfs_native_dos1_geometry(FATFS *fs)
+{
+    IfsClassicFatIo io={device.read_at,device.user,device.partition_bytes};
+    IfsClassicFatVolume g;
+    if(device.sector_bytes!=512u || ifs_classic_fat_probe_dos1(&io,&g))return 0;
+    fs->volbase=0;fs->fatbase=(LBA_t)(g.fat_offset/512u);
+    fs->dirbase=(LBA_t)(g.root_offset/512u);
+    fs->database=(LBA_t)(g.data_offset/512u);
+    fs->n_fatent=g.cluster_count+2u;fs->fsize=g.sectors_per_fat;
+    fs->n_fats=g.fat_copies;fs->n_rootdir=(WORD)g.root_entries;fs->csize=g.sectors_per_cluster;
+    fs->last_clst=fs->free_clst=0xffffffffu;fs->fsi_flag=0x80u;
+    return 1;
+}
 static int mounted_bounds_valid(void)
 {
     uint8_t bpb[4096];
@@ -159,6 +174,14 @@ static int mounted_bounds_valid(void)
         volume.database<=volume.dirbase ||
         disk_read(0,bpb,volume.volbase,1)!=RES_OK) return 0;
     sectors=(uint64_t)bpb[19] | (uint64_t)bpb[20]<<8;
+    if(!sectors && !bpb[11] && !bpb[12]){
+        IfsClassicFatIo io={device.read_at,device.user,device.partition_bytes};
+        IfsClassicFatVolume g;
+        if(ifs_classic_fat_probe_dos1(&io,&g)==0)
+            return volume.volbase==0 && volume.n_fatent==g.cluster_count+2u &&
+                volume.database==g.data_offset/512u && volume.fatbase==g.fat_offset/512u &&
+                volume.dirbase==g.root_offset/512u;
+    }
     if (!sectors)
         sectors=(uint64_t)bpb[32] | (uint64_t)bpb[33]<<8 |
                 (uint64_t)bpb[34]<<16 | (uint64_t)bpb[35]<<24;
@@ -784,8 +807,11 @@ static int common_path(const char *path, char translated[4096])
  * unrelated bit, and never update a read-only or nondurable lease. */
 static int fat_boot_state(const IfsFsHostRuntimeV2 *h,int dirty)
 {
-    uint8_t b[3];
-    int rc=ifs_fs_host_read_bytes_v2(h,36u,b,sizeof b);
+    uint8_t bpb[2],b[3];
+    int rc=ifs_fs_host_read_bytes_v2(h,11u,bpb,sizeof bpb);
+    if(rc!=IFS_FS_OK)return rc;
+    if(!bpb[0] && !bpb[1])return IFS_FS_OK; /* DOS 1.x bootstrap code */
+    rc=ifs_fs_host_read_bytes_v2(h,36u,b,sizeof b);
     if(rc!=IFS_FS_OK)return rc;
     if(b[2]!=0x28u && b[2]!=0x29u)return IFS_FS_OK;
     uint8_t state=dirty?(uint8_t)(b[1]|1u):(uint8_t)(b[1]&~1u);
