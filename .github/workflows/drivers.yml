@@ -26,3 +26,29 @@ jobs:
         run: build/fat12-independent-test "$PWD/build/firmware-FAT12.so" 12
       - name: Exchange media with independent canonical tooling using exact extracted ELF
         run: bash tests/independent_exchange.sh build/firmware-FAT12.so 12 build/fat12-independent-test
+
+  ovmf-runtime:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: Infiltrator-Projects/BOOT
+          ref: c873f170b7700afcf5c20441000699df40da0462
+          path: .boot-oracle
+          persist-credentials: false
+      - name: Install UEFI compiler and independent media oracles
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends build-essential binutils python3 cmake gnu-efi qemu-system-x86 ovmf dosfstools mtools gdisk curl
+      - name: Obtain pinned modern OVMF with memory attribute protocol
+        run: |
+          curl --fail --location --retry 3 https://deb.debian.org/debian/pool/main/e/edk2/ovmf_2025.02-8+deb13u1_all.deb -o "$RUNNER_TEMP/ovmf.deb"
+          echo "78e0d54df11fc77406cb7a0bc9a39e5bca6d1cbe06556b91d9a73491c52decdf  $RUNNER_TEMP/ovmf.deb" | sha256sum -c -
+          dpkg-deb -x "$RUNNER_TEMP/ovmf.deb" "$RUNNER_TEMP/ovmf"
+      - name: Build the exact firmware payload
+        run: |
+          make all
+          bash standalone/embed-firmware.sh build/FAT12.so
+          objcopy --dump-section .infiltrator_boot=build/firmware-FAT12.so build/FAT12.so build/carrier-copy.so
+      - name: Execute actual Common V2 provider under UEFI and validate resulting images
+        run: bash tests/fat_common_v2_ovmf.sh build/firmware-FAT12.so 12 .boot-oracle "$RUNNER_TEMP/ovmf/usr/share/OVMF"
