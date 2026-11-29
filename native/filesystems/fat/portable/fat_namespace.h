@@ -58,6 +58,13 @@ static unsigned ns_eoc(void)
 static int ns_stage(NsScan *s,uint64_t at,const uint8_t *before,const uint8_t *after)
 {
     if(!s->repair || !memcmp(before,after,32))return IFS_FS_OK;
+    /* Multiple independent corrections to one slot share its original
+     * preimage. Compose only changed bytes, never overwrite another fix. */
+    for(NsPatch *q=s->patches;q;q=q->next)if(q->at==at){
+        if(memcmp(q->before,before,32))return IFS_FS_CORRUPT;
+        for(unsigned k=0;k<32;++k)if(before[k]!=after[k])q->after[k]=after[k];
+        return IFS_FS_OK;
+    }
     NsPatch *p=s->h->allocate(s->h->context,sizeof(*p));
     if(!p)return IFS_FS_NO_MEMORY;
     p->at=at;memcpy(p->before,before,32);memcpy(p->after,after,32);
@@ -193,10 +200,61 @@ static int ns_lfn(NsState *d,const uint8_t *e,uint64_t at)
     if(d->count==20u){int rc=ns_discard_lfn(d);if(rc!=IFS_FS_OK)return rc;}
     if(!d->count){d->expected=ordinal;d->checksum=e[13];d->broken=!last;}
     if(!ordinal || ordinal>20u || (e[0]&0xa0u) || ordinal!=d->expected ||
-       e[12] || fj_u16(e+26) || e[13]!=d->checksum)d->broken=1;
+       0)d->broken=1;
     if(d->expected)--d->expected;
     d->lfn[d->count].at=at;memcpy(d->lfn[d->count++].raw,e,32);
     return IFS_FS_OK;
+}
+/* Preserve a structurally complete UTF-16 name if at least one
+ * slot authenticates its adjacent short alias. Reserved metadata and
+ * other mismatching checksums are then redundant, repairable fields.
+ * An entirely mismatched sequence is ambiguous and is discarded. */
+static int ns_finish_lfn(NsState *d,const uint8_t *alias)
+{
+    if(!d->count)return IFS_FS_OK;
+    unsigned sum=ns_sum(alias),matched=0;
+    for(unsigned j=0;j<d->count;++j)matched+=d->lfn[j].raw[13]==sum;
+    if(d->broken || d->expected || !matched)return ns_discard_lfn(d);
+    static const unsigned offsets[]={1,3,5,7,9,14,16,18,20,22,24,28,30};
+    unsigned length=0,ended=0,high=0;
+    for(unsigned j=d->count;j>0;--j)for(unsigned k=0;k<13;++k){
+        unsigned u=fj_u16(d->lfn[j-1].raw+offsets[k]);
+        if(ended){if(u!=0xffffu)return ns_discard_lfn(d);continue;}
+        if(!u){if(high)return ns_discard_lfn(d);ended=1;continue;}
+        if(u==0xffffu || u<32u || u=='"' || u=='*' || u=='/' || u==':' ||
+           u=='<' || u=='>' || u=='?' || u==92u || u=='|' || ++length>255u)
+            return ns_discard_lfn(d);
+        if(high){if(u<0xdc00u || u>0xdfffu)return ns_discard_lfn(d);high=0;}
+        else if(u>=0xd800u && u<=0xdbffu)high=1;
+        else if(u>=0xdc00u && u<=0xdfffu)return ns_discard_lfn(d);
+    }
+    if(!length || high)return ns_discard_lfn(d);
+    for(unsigned j=0;j<d->count;++j){
+        const uint8_t *raw=d->lfn[j].raw;
+        if(raw[12] || fj_u16(raw+26) || raw[13]!=sum){
+            ++d->s->errors;
+            uint8_t fixed[32];memcpy(fixed,raw,32);
+            fixed[12]=0;fixed[13]=(uint8_t)sum;fj_p16(fixed+26,0);
+            int rc=ns_stage(d->s,d->lfn[j].at,raw,fixed);if(rc!=IFS_FS_OK)return rc;
+        }
+    }
+    return IFS_FS_OK;
+}
+static int ns_label_valid(const uint8_t *e)
+{
+    unsigned nonblank=0;
+    for(unsigned j=0;j<11;++j){
+        unsigned c=e[j];if(!j && c==5u)c=0xe5u;
+        if(c!=' ')nonblank=1;
+        if(ifs_fatfs_native_dbcs_lead((BYTE)c)){
+            if(j+1u>=11u || !ifs_fatfs_native_dbcs_trail(e[j+1u]))return 0;
+            ++j;continue;
+        }
+        if(c<32u || c==127u || c=='"' || c=='*' || c=='+' || c==',' ||
+           c=='.' || c=='/' || c==':' || c==';' || c=='<' || c=='=' ||
+           c=='>' || c=='?' || c=='[' || c==92u || c==']' || c=='|')return 0;
+    }
+    return nonblank;
 }
 static int ns_dot(NsState *d,const uint8_t *e,uint64_t at)
 {
@@ -230,16 +288,19 @@ static int ns_record(NsState *d,const uint8_t *e,uint64_t at,int prepass)
     if(e[11]==0x0fu)return ns_lfn(d,e,at);
     if(e[11]&8u){
         int rc=ns_discard_lfn(d);if(rc!=IFS_FS_OK)return rc;
-        if(d->dir.self || e[11]!=8u || fj_u16(e+20) || fj_u16(e+26) || fj_u32(e+28)){
+        if(fj_u16(e+20) || fj_u16(e+26) || fj_u32(e+28)){
             ++s->errors;s->ambiguous=1;return IFS_FS_OK;
         }
-        if(s->labels++){++s->errors;s->ambiguous=1;}
-        else memcpy(s->root_label,e,11);
+        if(d->dir.self || e[11]!=8u || !ns_label_valid(e) || s->labels){
+            /* No allocated payload is associated with this label. Keep
+             * the first valid root label; discard invalid/extra labels. */
+            ++s->errors;uint8_t fixed[32];memcpy(fixed,e,32);fixed[0]=0xe5u;
+            return ns_stage(s,at,e,fixed);
+        }
+        s->labels=1;memcpy(s->root_label,e,11);
         return IFS_FS_OK;
     }
-    if(d->count && (d->broken || d->expected || ns_sum(e)!=d->checksum)){
-        int rc=ns_discard_lfn(d);if(rc!=IFS_FS_OK)return rc;
-    }
+    int lfn_rc=ns_finish_lfn(d,e);if(lfn_rc!=IFS_FS_OK)return lfn_rc;
     /* For duplicate detection the second table contains only entries
      * visited in this pass. The complete prepass table is reserved for
      * collision-free repair aliases. */
@@ -333,7 +394,8 @@ static int ns_scan(void *context,int repair,uint64_t *errors)
         if(all.names)h->release(h->context,all.names);
         if(rc!=IFS_FS_OK)goto done;
     }
-    if(s.labels==1u && fj_u16(s.boot+11)==s.g.bytes_per_sector && s.boot[38]==0x29u && memcmp(s.boot+43,s.root_label,11)){
+    if(!s.labels)memcpy(s.root_label,"NO NAME    ",11);
+    if(fj_u16(s.boot+11)==s.g.bytes_per_sector && s.boot[38]==0x29u && memcmp(s.boot+43,s.root_label,11)){
         ++s.errors;
         uint8_t fixed[32];memcpy(fixed,s.boot+32,32);memcpy(fixed+11,s.root_label,11);
         rc=ns_stage(&s,32,s.boot+32,fixed);if(rc!=IFS_FS_OK)goto done;

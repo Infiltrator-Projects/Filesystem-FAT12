@@ -49,7 +49,17 @@ static int fr_repair_entry(void *context,const uint8_t *e,uint32_t sector,uint32
     uint32_t c=fj_u16(e+26);
     if(e[11]&0x10u){
         if(!p->directories)return IFS_FS_OK;
-        if(fj_u32(e+28))return IFS_FS_CORRUPT;
+        /* Directory size is not stored in classic FAT. Stage the
+         * correction only after the ordinary ownership walk can prove
+         * that this is a unique, valid directory chain. */
+        if(fj_u32(e+28) || fj_u16(e+20)){
+            FrRepairEntry *patch=p->host->allocate(p->host->context,sizeof(*patch));
+            if(!patch)return IFS_FS_NO_MEMORY;
+            patch->sector=sector;patch->offset=offset;
+            memcpy(patch->before,e,32);memcpy(patch->after,e,32);
+            fj_p16(patch->after+20,0);fj_p32(patch->after+28,0);
+            patch->next=p->patches;p->patches=patch;++p->changes;
+        }
         for(;;){
             if(!fr_repair_valid(p,c) || p->owner[c])return IFS_FS_CORRUPT;
             p->owner[c]=UINT32_MAX;
