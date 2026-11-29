@@ -1463,11 +1463,119 @@ static const IfsFsFormatProfileOpsV2 format_profile_ops={
              IFS_FS_GROUP_FORMAT_PROFILE,0u,IFS_FS_FORMAT_PROFILE_DEFAULT},
     .get_default=default_format_profile
 };
+/* Classic FAT stores civil timestamps, not POSIX ownership or change time.
+ * Use the same UTC interpretation as common_timestamp; zero marks an absent
+ * creation/access date. DOS attributes are returned without fabricated mode,
+ * uid or gid. Creation precision is 10 ms, modification 2 s, access one day. */
+static int fat_meta_leap(unsigned y)
+{
+    return y%4u==0u && (y%100u!=0u || y%400u==0u);
+}
+static unsigned fat_meta_month_days(unsigned y,unsigned m)
+{
+    static const unsigned days[]={31,28,31,30,31,30,31,31,30,31,30,31};
+    return days[m-1u]+(m==2u && fat_meta_leap(y));
+}
+static int64_t fat_meta_decode(WORD date,WORD time,BYTE fraction)
+{
+    unsigned y=1980u+(date>>9),m=(date>>5)&15u,d=date&31u;
+    unsigned h=time>>11,min=(time>>5)&63u,s=(time&31u)*2u;
+    if(!date || !m || m>12u || !d || d>fat_meta_month_days(y,m) ||
+       h>23u || min>59u || s>58u || fraction>199u) return 0;
+    uint64_t days=0;
+    for(unsigned i=1970u;i<y;++i)days+=365u+fat_meta_leap(i);
+    for(unsigned i=1u;i<m;++i)days+=fat_meta_month_days(y,i);
+    days+=d-1u;
+    return (int64_t)((days*86400u+h*3600u+min*60u+s)*UINT64_C(1000000000)
+                      +(uint64_t)fraction*UINT64_C(10000000));
+}
+static int fat_meta_encode(int64_t ns,WORD *date,WORD *time,BYTE *fraction)
+{
+    if(ns<INT64_C(315532800000000000) || ns>=INT64_C(4354819200000000000))
+        return IFS_FS_INVALID;
+    uint64_t sec=(uint64_t)ns/UINT64_C(1000000000);
+    unsigned days=(unsigned)(sec/86400u),tod=(unsigned)(sec%86400u);
+    unsigned y=1970u,m=1u;
+    while(days>=365u+(unsigned)fat_meta_leap(y))
+        {days-=365u+(unsigned)fat_meta_leap(y);++y;}
+    while(days>=fat_meta_month_days(y,m))
+        {days-=fat_meta_month_days(y,m);++m;}
+    *date=(WORD)(((y-1980u)<<9)|(m<<5)|(days+1u));
+    *time=(WORD)(((tod/3600u)<<11)|(((tod/60u)%60u)<<5)|((tod%60u)/2u));
+    *fraction=(BYTE)((tod%2u)*100u+((uint64_t)ns%UINT64_C(1000000000))/UINT64_C(10000000));
+    return IFS_FS_OK;
+}
+static int fat_metadata_get(void *ctx,const char *path,IfsFsMetadataV2 *out)
+{
+    char p[4096];FILINFO info={0};int rc;
+    if(!out || out->structure_bytes<sizeof(*out))return IFS_FS_INVALID;
+    if(!v2_enter_operation())return IFS_FS_BUSY;
+    if(!common_session_valid(ctx))return v2_leave_operation(IFS_FS_INVALID);
+    if((rc=common_path(path,p))!=IFS_FS_OK)return v2_leave_operation(rc);
+    if(!p[3])return v2_leave_operation(IFS_FS_UNSUPPORTED);
+    common_read_failure=IFS_FS_OK;
+    FRESULT fr=f_stat(p,&info);
+    if(fr!=FR_OK)return v2_leave_operation(common_read_failure!=IFS_FS_OK?
+        common_read_failure:fat_status(fr));
+    IfsFsMetadataV2 result={.structure_bytes=sizeof(result),
+        .mask=IFS_FS_META_GET_TIMES|IFS_FS_META_GET_MODE,
+        .attributes=info.fattrib,
+        .created_ns=fat_meta_decode(info.crdate,info.crtime,info.crtime10),
+        .modified_ns=fat_meta_decode(info.fdate,info.ftime,0u),
+        .accessed_ns=fat_meta_decode(info.adate,0u,0u)};
+    *out=result;
+    return v2_leave_operation(IFS_FS_OK);
+}
+static int fat_metadata_set(void *ctx,const char *path,const IfsFsMetadataV2 *in)
+{
+    char p[4096];FILINFO info={0};int rc;BYTE fraction=0;WORD unused=0;
+    if(!in || in->structure_bytes<sizeof(*in))return IFS_FS_INVALID;
+    /* Each mutation is one native operation. No mixed metadata transaction
+     * or unsupported POSIX ownership/change time is silently accepted. */
+    if(in->mask!=IFS_FS_META_SET_TIMES && in->mask!=IFS_FS_META_SET_MODE)
+        return IFS_FS_UNSUPPORTED;
+    if(!v2_enter_operation())return IFS_FS_BUSY;
+    if(!common_session_valid(ctx))return v2_leave_operation(IFS_FS_INVALID);
+    if(!common_writable())return v2_leave_operation(IFS_FS_ACCESS);
+    if((rc=common_path(path,p))!=IFS_FS_OK)return v2_leave_operation(rc);
+    if(!p[3])return v2_leave_operation(IFS_FS_UNSUPPORTED);
+    common_read_failure=IFS_FS_OK;
+    FRESULT fr;
+    if(in->mask==IFS_FS_META_SET_TIMES){
+        if(in->changed_ns)return v2_leave_operation(IFS_FS_UNSUPPORTED);
+        if(in->created_ns && (rc=fat_meta_encode(in->created_ns,&info.crdate,
+             &info.crtime,&info.crtime10))!=IFS_FS_OK)return v2_leave_operation(rc);
+        if((rc=fat_meta_encode(in->modified_ns,&info.fdate,&info.ftime,&fraction))
+            !=IFS_FS_OK)return v2_leave_operation(rc);
+        if(in->accessed_ns && (rc=fat_meta_encode(in->accessed_ns,&info.adate,
+             &unused,&fraction))!=IFS_FS_OK)return v2_leave_operation(rc);
+        fr=f_ifs_utime(p,&info,7u);
+    }else{
+        const uint32_t mutable=AM_RDO|AM_HID|AM_SYS|AM_ARC;
+        if(in->mode || in->owner || in->group || (in->attributes&~(mutable|AM_DIR)))
+            return v2_leave_operation(IFS_FS_UNSUPPORTED);
+        fr=f_stat(p,&info);
+        if(fr!=FR_OK)return v2_leave_operation(common_read_failure!=IFS_FS_OK?
+            common_read_failure:fat_status(fr));
+        if((in->attributes&AM_DIR)!=(info.fattrib&AM_DIR))
+            return v2_leave_operation(IFS_FS_INVALID);
+        fr=f_chmod(p,(BYTE)(in->attributes&mutable),(BYTE)mutable);
+    }
+    return v2_leave_operation(common_read_failure!=IFS_FS_OK?
+        common_read_failure:fat_status(fr));
+}
+static const IfsFsMetadataOpsV2 fat_metadata_ops={
+    .header={IFS_FS_GROUP_ABI_V2,sizeof(IfsFsMetadataOpsV2),IFS_FS_GROUP_METADATA,0u,
+        IFS_FS_META_GET_TIMES|IFS_FS_META_SET_TIMES|IFS_FS_META_GET_MODE|IFS_FS_META_SET_MODE},
+    .get=fat_metadata_get,.set=fat_metadata_set
+};
+
 static const IfsFsGroupHeaderV2 *common_v2_query(
     uint32_t id, uint32_t minimum, uint32_t maximum)
 {
     if (minimum>IFS_FS_GROUP_ABI_V2 || maximum<IFS_FS_GROUP_ABI_V2)
         return NULL;
+    if (id==IFS_FS_GROUP_METADATA) return &fat_metadata_ops.header;
     if (id==IFS_FS_GROUP_CORE) return &common_v2_core.header;
     if (id==IFS_FS_GROUP_VOLUME) return &common_v2_volume.header;
     if (id==IFS_FS_GROUP_DEFRAG) return &common_v2_defrag.header;
@@ -1478,6 +1586,7 @@ static const IfsFsGroupHeaderV2 *common_v2_query(
 static const IfsFsModuleApiV2 common_v2_api={
     IFS_FS_COMMON_ABI_V2,sizeof(IfsFsModuleApiV2),"fat12",
     IFS_FS_PROFILE_HOSTED|IFS_FS_PROFILE_FREESTANDING|IFS_FS_PROFILE_FIRMWARE,
+    IFS_FS_GROUP_BIT(IFS_FS_GROUP_METADATA)|
     IFS_FS_GROUP_BIT(IFS_FS_GROUP_CORE)|IFS_FS_GROUP_BIT(IFS_FS_GROUP_VOLUME)|
     IFS_FS_GROUP_BIT(IFS_FS_GROUP_DEFRAG)|IFS_FS_GROUP_BIT(IFS_FS_GROUP_ALLOCATION)|
     IFS_FS_GROUP_BIT(IFS_FS_GROUP_FORMAT_PROFILE),

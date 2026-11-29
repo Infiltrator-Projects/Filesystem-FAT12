@@ -280,6 +280,31 @@ int main(int argc,char **argv)
         fs->remove(session,"/CLOCK.TXT")!=IFS_FS_OK)
         return fail("native FAT timestamp must match host leap-day clock");
     {
+        const IfsFsMetadataOpsV2 *meta=(const void*)ifs_fs_group_v2(api,IFS_FS_GROUP_METADATA);
+        IfsFsMetadataV2 set={.structure_bytes=sizeof(set),.mask=IFS_FS_META_SET_TIMES,
+            .created_ns=INT64_C(1709212456120000000),.modified_ns=INT64_C(1709212456000000000),
+            .accessed_ns=INT64_C(1709164800000000000)};
+        IfsFsMetadataV2 got={.structure_bytes=sizeof(got)};
+        if(!meta || !meta->get || !meta->set ||
+           fs->create(session,"/META.TXT",IFS_FS_ENTRY_FILE)!=IFS_FS_OK ||
+           meta->set(session,"/META.TXT",&set)!=IFS_FS_OK ||
+           vol->sync(session)!=IFS_FS_OK ||
+           fs->unmount(session)!=IFS_FS_OK)
+            return fail("native FAT metadata write");
+        session=NULL;info.structure_bytes=sizeof info;
+        if(fs->mount(&clock_io,&session,&info)!=IFS_FS_OK ||
+           meta->get(session,"/META.TXT",&got)!=IFS_FS_OK ||
+           got.mask!=(IFS_FS_META_GET_TIMES|IFS_FS_META_GET_MODE) ||
+           got.created_ns!=set.created_ns || got.modified_ns!=set.modified_ns ||
+           got.accessed_ns!=set.accessed_ns || got.changed_ns)
+            return fail("native FAT metadata persisted across remount");
+        set.mask=IFS_FS_META_SET_MODE;set.attributes=0x22u;
+        if(meta->set(session,"/META.TXT",&set)!=IFS_FS_OK ||
+           meta->get(session,"/META.TXT",&got)!=IFS_FS_OK || got.attributes!=0x22u ||
+           fs->remove(session,"/META.TXT")!=IFS_FS_OK)
+            return fail("native FAT DOS attributes through Common V2");
+    }
+    {
         IfsFsVolumeInfoV2 current={0};
         current.structure_bytes=sizeof current;
         if (!(vol->header.capabilities & IFS_FS_VOLUME_QUERY) ||
