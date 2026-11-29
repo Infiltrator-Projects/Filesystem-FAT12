@@ -51,10 +51,10 @@ Cluster links are valid from 2 through the BPB-derived maximum, including
 out-of-domain reserved values remain distinct. Older DOS implementations may
 not support geometries near the FAT12/FAT16 threshold.
 
-FAT has no stored timezone; Common V2 carries Unix epoch nanoseconds but
-has no timezone offset. The provider uses a deterministic UTC civil-time
-mapping, preserving the FAT field precision. Local-time interpretation of
-foreign media needs a host-level timezone convention.
+FAT has no stored timezone. Common V2 carries UTC epoch nanoseconds; the
+provider defaults to a deterministic UTC civil-time mapping. The optional
+provider configuration below selects the civil-time offset explicitly,
+without changing the FAT on-media representation or field precision.
 
 ## Canonical Common V2 mount options
 
