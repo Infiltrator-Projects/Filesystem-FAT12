@@ -5,6 +5,7 @@
  */
 #define _POSIX_C_SOURCE 200809L
 #include "infiltratr/filesystem_module_v2.h"
+#include "infiltratr/filesystem_media_v2.h"
 #include <dlfcn.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -13,7 +14,7 @@
 
 #define REQUIRE(x) do { if(!(x)){fprintf(stderr,"FAT independent line %d: %s\n",__LINE__,#x);exit(1);} } while(0)
 #define OK(x) REQUIRE((x)==IFS_FS_OK)
-typedef struct {unsigned char *p;size_t bytes;uint32_t sector;unsigned writes;int fail;} Image;
+typedef struct {unsigned char *p;size_t bytes;uint32_t sector;unsigned writes,discards;int fail;uint64_t discard_at,discard_len;} Image;
 static int rd(void *ctx,uint64_t at,void *dst,uint32_t n)
 {
     Image *i=ctx;
@@ -310,6 +311,136 @@ static int namespace_audit(Image *i,unsigned width,const char *dir)
     return missed?1:0;
 }
 
+
+/* Independent maintenance, metadata and media accounting, using on-media
+ * values rather than provider-generated summaries to judge the result. */
+static void set_raw_fat(Image *i,const Geometry *g,unsigned width,unsigned copy,unsigned c,unsigned value)
+{
+    size_t at=width==12u?c+c/2u:2u*c;
+    REQUIRE(at+1u<g->spf && copy<g->copies);
+    unsigned char *p=i->p+g->fat+copy*g->spf+at;
+    if(width==16u){p[0]=(unsigned char)value;p[1]=(unsigned char)(value>>8);}
+    else if(c&1u){p[0]=(unsigned char)((p[0]&15u)|(value<<4));p[1]=(unsigned char)(value>>4);}
+    else{p[0]=(unsigned char)value;p[1]=(unsigned char)((p[1]&240u)|(value>>8));}
+}
+static unsigned find_free(const Image *i,const Geometry *g,unsigned width)
+{
+    for(unsigned c=2;c<g->clusters+2u;++c)if(!fat(i,g,width,0,c))return c;
+    REQUIRE(0);return 0;
+}
+static int discard_record(void *ctx,uint64_t at,uint64_t bytes)
+{
+    Image *i=ctx;
+    REQUIRE(at<=i->bytes && bytes<=i->bytes-at && at%i->sector==0 && bytes%i->sector==0);
+    i->discard_at=at;i->discard_len=bytes;++i->discards;return 0;
+}
+static void maintenance_suite(Image *i,unsigned width,const IfsFsModuleApiV2 *api)
+{
+    const IfsFsMetadataOpsV2 *meta=(const void*)ifs_fs_group_v2(api,IFS_FS_GROUP_METADATA);
+    const IfsFsFormatProfileOpsV2 *profile=(const void*)ifs_fs_group_v2(api,IFS_FS_GROUP_FORMAT_PROFILE);
+    const IfsFsVolumeMediaOpsV2 *media=ifs_fs_volume_media_v2(api);
+    REQUIRE(meta && meta->get && meta->set && profile && profile->get_default && media && media->retire);
+    IfsFsFormatProfileV2 defaults={.structure_bytes=sizeof defaults};
+    OK(profile->get_default(&defaults));REQUIRE(ifs_fs_format_profile_v2_valid(&defaults) &&
+        defaults.format_variant==width && defaults.probe_variant==width);
+    REQUIRE(!(vol->header.capabilities&IFS_FS_VOLUME_RESIZE) && !vol->resize);
+    REQUIRE(!meta->symlink && !meta->hardlink && !meta->get_xattr && !meta->get_acl);
+    IfsFsHostRuntimeV2 h=host(i);
+    h.capabilities|=IFS_FS_HOST_DISCARD;h.discard=discard_record;
+    IfsFsVolumeInfoV2 info={.structure_bytes=sizeof info};void *v=NULL;
+    uint64_t errors=99;
+    for(unsigned policy_index=0;policy_index<2;++policy_index){
+        OK(vol->format(&h,width,NULL,0));OK(fs->mount(&h,&v,&info));
+        REQUIRE(info.block_bytes>0 && info.block_bytes<=CAP/3u);
+        unsigned unit=info.block_bytes;Model models[2]={0};
+        for(unsigned f=0;f<2;++f){
+            char path[20];path_for(path,f,&models[f]);
+            OK(fs->create(v,path,IFS_FS_ENTRY_FILE));models[f].live=1;models[f].size=unit*3u;
+            for(unsigned j=0;j<unit*3u;++j)models[f].data[j]=(unsigned char)((f+1u)*37u+j*19u+(j/unit)*11u);
+        }
+        for(unsigned j=0;j<3;++j)for(unsigned f=0;f<2;++f){
+            char path[20];path_for(path,f,&models[f]);
+            OK(fs->write(v,path,j*unit,models[f].data+j*unit,unit));
+        }
+        OK(vol->sync(v));
+        for(unsigned f=0;f<2;++f){
+            char path[20];path_for(path,f,&models[f]);IfsFsExtentV2 ext[8];uint32_t count=0;
+            OK(defrag->map(v,path,0,ext,8,&count));REQUIRE(count>1);
+            verify_file(i,v,width,f,&models[f]);
+        }
+        void *plan=NULL;uint64_t moved=0;
+        OK(defrag->plan(v,"/",policy_index?10u:0u,&plan));REQUIRE(plan);
+        OK(defrag->execute(v,plan,&moved));REQUIRE(moved>0);
+        OK(defrag->verify(v,plan));defrag->release_plan(v,plan);
+        OK(fs->unmount(v));OK(fs->mount(&h,&v,&info));
+        for(unsigned f=0;f<2;++f){
+            char path[20];path_for(path,f,&models[f]);IfsFsExtentV2 ext[8];uint32_t count=0;
+            OK(defrag->map(v,path,0,ext,8,&count));REQUIRE(count==1 && ext[0].length==3u*unit);
+            verify_file(i,v,width,f,&models[f]);
+            if(policy_index){
+                Geometry g=geometry(i,width);
+                unsigned next=(unsigned)((ext[0].physical_offset-g.data)/unit)+2u+3u;
+                REQUIRE(next<g.clusters+2u && fat(i,&g,width,0,next)==0);
+            }
+        }
+        OK(vol->check(v,0,&errors));REQUIRE(!errors);
+        OK(vol->scrub(v,0,&errors));REQUIRE(!errors);
+        check_allocation(i,v,width);
+        OK(fs->unmount(v));
+    }
+    OK(vol->format(&h,width,NULL,0));OK(fs->mount(&h,&v,&info));
+    OK(fs->create(v,"/META.TXT",IFS_FS_ENTRY_FILE));
+    OK(fs->write(v,"/META.TXT",0,"z",1));
+    IfsFsMetadataV2 desired={.structure_bytes=sizeof desired,
+        .mask=IFS_FS_METADATA_CREATED|IFS_FS_METADATA_MODIFIED|IFS_FS_METADATA_ACCESSED|IFS_FS_METADATA_ATTRIBUTES,
+        .created_ns=INT64_C(946684801230000000),.modified_ns=INT64_C(946684802000000000),
+        .accessed_ns=INT64_C(946684800000000000),.attributes=0x24u};
+    OK(meta->set(v,"/META.TXT",&desired));OK(vol->set_label(v,"ORACLE"));
+    OK(vol->sync(v));
+    Geometry g=geometry(i,width);
+    unsigned char *entry=root_entry(i,&g,"META    TXT");
+    REQUIRE(entry && entry[11]==0x24u && entry[13]==123u &&
+        le16(entry+14)==0 && le16(entry+16)==0x2821u &&
+        le16(entry+18)==0x2821u && le16(entry+22)==1u && le16(entry+24)==0x2821u);
+    REQUIRE(!memcmp(i->p+43,"ORACLE     ",11));
+    unsigned c=le16(entry+26),free_c=find_free(i,&g,width);
+    uint64_t occupied=g.data+(uint64_t)(c-2u)*g.unit;
+    uint64_t vacant=g.data+(uint64_t)(free_c-2u)*g.unit;
+    unsigned before=i->discards;
+    REQUIRE(vol->trim(v,occupied,g.unit)==IFS_FS_ACCESS && i->discards==before);
+    OK(vol->trim(v,vacant,g.unit));
+    REQUIRE(i->discards==before+1u && i->discard_at==vacant && i->discard_len==g.unit);
+    IfsFsMediaTargetV2 target={.host=&h,.variant=width};
+    REQUIRE(media->retire(&target,vacant,g.unit)==IFS_FS_BUSY);
+    OK(fs->unmount(v));
+    OK(media->retire(&target,vacant,g.unit));
+    REQUIRE(fat(i,&g,width,0,free_c)==(width==12u?0xff7u:0xfff7u));
+    for(unsigned k=1;k<g.copies;++k)REQUIRE(fat(i,&g,width,k,free_c)==fat(i,&g,width,0,free_c));
+    /* Add an orphan to exactly one FAT copy. A repair must select the
+     * independently sound copy, not copy the first table unconditionally. */
+    REQUIRE(g.copies>=2u);unsigned bad=find_free(i,&g,width);
+    set_raw_fat(i,&g,width,1,bad,width==12u?0xfffu:0xffffu);
+    OK(fs->mount(&h,&v,&info));OK(vol->check(v,0,&errors));REQUIRE(errors>0);
+    uint64_t repairs=0;OK(vol->repair(v,0,&repairs));REQUIRE(repairs>0);
+    OK(vol->check(v,0,&errors));REQUIRE(!errors && fat(i,&g,width,1,bad)==0);
+    IfsFsMetadataV2 got={.structure_bytes=sizeof got};
+    OK(meta->get(v,"/META.TXT",&got));
+    REQUIRE(got.created_ns==desired.created_ns && got.modified_ns==desired.modified_ns &&
+        got.accessed_ns==desired.accessed_ns && got.attributes==desired.attributes);
+    char label[32];uint32_t bytes=0;OK(vol->label(v,label,sizeof label,&bytes));REQUIRE(!strcmp(label,"ORACLE"));
+    char z=0;OK(fs->read(v,"/META.TXT",0,&z,1));REQUIRE(z=='z');
+    REQUIRE(vol->trim(v,vacant,g.unit)==IFS_FS_ACCESS);
+    check_allocation(i,v,width);
+    OK(fs->unmount(v));
+    /* Same 512-byte formatted media under a strict 4096-byte host lease. */
+    REQUIRE(i->bytes%4096u==0);i->sector=4096;h=host(i);
+    h.capabilities=IFS_FS_HOST_READ_ONLY;h.write_at=NULL;h.flush=NULL;
+    before=i->writes;OK(fs->mount(&h,&v,&info));
+    OK(fs->read(v,"/META.TXT",0,&z,1));REQUIRE(z=='z');
+    OK(fs->unmount(v));REQUIRE(i->writes==before);i->sector=512;
+    puts("INDEPENDENT METADATA, RELOCATION, REPAIR, SCRUB, TRIM AND RETIRE PASS");
+}
+
 int main(int argc,char **argv)
 {
     REQUIRE(argc==3 || argc==5);
@@ -325,7 +456,7 @@ int main(int argc,char **argv)
     Image i={.bytes=width==12u?1440u*1024u:16u*1024u*1024u,.sector=512};
     i.p=calloc(1,i.bytes);REQUIRE(i.p);
     int rc=0;
-    if(argc==3)model_suite(&i,width);
+    if(argc==3){model_suite(&i,width);maintenance_suite(&i,width,api);}
     else if(!strcmp(argv[3],"namespace-audit"))rc=namespace_audit(&i,width,argv[4]);
     else {REQUIRE(!strcmp(argv[3],"native") || !strcmp(argv[3],"foreign"));exchange(&i,width,argv[3],argv[4]);}
     free(i.p);REQUIRE(!dlclose(lib));return rc;

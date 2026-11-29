@@ -9,3 +9,7 @@ Existing targeted repair, power-loss, firmware, format-profile and packaging che
 ## Differential corruption audit
 
 `make namespace-audit` constructs seven independent damaged images: duplicate or illegal short names, broken long-name checksum or orphan slots, bad dot and dotdot links, and mismatched boot/root labels. The native checker must detect each without modifying the image; dosfstools independently checks the identical bytes. Missed defects are failures, not skips. The namespace audit is separate from the clean-media release qualification while native namespace repairs are being evaluated. The CI workflow records the audit separately and does not disguise failures.
+
+## Maintenance and firmware profile
+
+The independent harness also checks declared and absent capabilities, raw timestamp fields, persistent attributes and labels, actual fragmented-file compaction under both policies, post-relocation payload and allocation invariants, mirror corruption with independent source selection, scrub, trim of free-only ranges, native bad-cluster retirement and 4 KiB host access. The old separate-driver workflow is replaced by a test of the exact embedded Common V2 firmware ELF, using a hosted callback shim; this is not a claim of execution under UEFI itself.
