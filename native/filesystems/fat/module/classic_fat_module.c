@@ -139,22 +139,23 @@ int ifs_classic_fat_probe(const IfsClassicFatIo *io, IfsClassicFatVolume *v)
     result.sectors_per_cluster = (uint8_t)spc;
     result.fat_copies = (uint8_t)copies;
 
-    /* Reject uninitialised tables: reserved entries encode media and EOC. */
-    uint8_t first[4];
-    if (bounded_read(io, result.fat_offset, first, sizeof first) != 0 ||
-        first[0] != boot[21])
-        return -1;
+    /* Geometry alone is insufficient, but a valid redundant header
+     * identifies a damaged FAT volume without requiring any repair
+     * during probe. The mounted provider gates ordinary mutation until
+     * an explicit full-ownership-validated mirror repair. */
+    uint8_t first[4];int valid=0;
+    for(uint32_t copy=0;copy<copies;++copy){
+        uint64_t at=result.fat_offset+(uint64_t)copy*spf*bps;
+        if(bounded_read(io,at,first,sizeof first)!=0)return -1;
+        if(first[0]!=boot[21])continue;
 #if IFS_CLASSIC_FAT_BITS == 12
-    /* The packed low nibble belongs to FAT[0]; the high nibble and
-     * following byte are FAT[1]. Microsoft defines FAT[1] as an EOC
-     * mark, not exclusively 0xFFF. Accept 0xFF8..0xFFF without weakening
-     * the independent validation of the FAT[0] media/reserved bits. */
-    if ((first[1]&0x0fu)!=0x0fu ||
-        ((uint16_t)(first[1]>>4)|((uint16_t)first[2]<<4))<0xff8u)
-        return -1;
+        if((first[1]&15u)!=15u || ((uint16_t)(first[1]>>4)|((uint16_t)first[2]<<4))<0xff8u)continue;
 #else
-    if (first[1]!=0xffu || le16(first + 2)<0xfff8u) return -1;
+        if(first[1]!=0xffu || (le16(first+2)|0xc000u)<0xfff8u)continue;
 #endif
+        valid=1;break;
+    }
+    if(!valid)return -1;
     *v = result;
     return 0;
 }
