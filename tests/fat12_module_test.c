@@ -134,6 +134,27 @@ int main(void)
     }
     CHECK(writes>0u);
     CHECK(core->probe(&host,&variant)==IFS_FS_OK && variant==12u);
+    /* FAT[1] may contain any valid FAT12 end-of-chain marker. Change
+     * the on-media packed entry directly in both copies, while leaving
+     * the neighbouring FAT[0] media descriptor untouched. */
+    {
+        const unsigned reserved=(unsigned)media[14]|((unsigned)media[15]<<8);
+        const unsigned sectors_per_fat=(unsigned)media[22]|((unsigned)media[23]<<8);
+        CHECK(reserved && sectors_per_fat && media[16]==2u);
+        size_t fat0=(size_t)reserved*SECTOR;
+        size_t fat1=fat0+(size_t)sectors_per_fat*SECTOR;
+        CHECK(fat1+3u<sizeof media);
+        const unsigned char original=media[fat0+1u];
+        unsigned before=writes;
+        for(unsigned marker=8u;marker<=15u;++marker) {
+            media[fat0+1u]=media[fat1+1u]=(unsigned char)((marker<<4)|15u);
+            CHECK(core->probe(&host,&variant)==IFS_FS_OK && variant==12u);
+        }
+        media[fat0+1u]=media[fat1+1u]=0x7fu; /* 0xFF7 is bad, not EOC */
+        CHECK(core->probe(&host,&variant)==IFS_FS_NOT_FOUND);
+        media[fat0+1u]=media[fat1+1u]=original;
+        CHECK(writes==before);
+    }
     IfsFsVolumeInfoV2 info={0};
     info.structure_bytes=sizeof(info);
     void *mounted=NULL;

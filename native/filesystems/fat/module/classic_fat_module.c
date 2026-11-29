@@ -100,12 +100,18 @@ int ifs_classic_fat_probe(const IfsClassicFatIo *io, IfsClassicFatVolume *v)
     /* Reject uninitialised tables: reserved entries encode media and EOC. */
     uint8_t first[4];
     if (bounded_read(io, result.fat_offset, first, sizeof first) != 0 ||
-        first[0] != boot[21] || first[1] != 0xffu)
+        first[0] != boot[21])
         return -1;
 #if IFS_CLASSIC_FAT_BITS == 12
-    if (first[2] != 0xffu) return -1;
+    /* The packed low nibble belongs to FAT[0]; the high nibble and
+     * following byte are FAT[1]. Microsoft defines FAT[1] as an EOC
+     * mark, not exclusively 0xFFF. Accept 0xFF8..0xFFF without weakening
+     * the independent validation of the FAT[0] media/reserved bits. */
+    if ((first[1]&0x0fu)!=0x0fu ||
+        ((uint16_t)(first[1]>>4)|((uint16_t)first[2]<<4))<0xff8u)
+        return -1;
 #else
-    if (le16(first + 2) < 0xfff8u) return -1;
+    if (first[1]!=0xffu || le16(first + 2)<0xfff8u) return -1;
 #endif
     *v = result;
     return 0;
