@@ -27,7 +27,7 @@ typedef struct {
     FrRepairEntry *patches;
 } FrRepair;
 static int fr_repair_valid(const FrRepair *p,uint32_t c)
-{return c>=2u && c<p->g->cluster_count+2u && c<0xff0u;}
+{return c>=2u && c<p->g->cluster_count+2u;}
 /* Reserve originally free space only. Never overwrite existing data
  * or use a cluster merely because another repair might free it. */
 static uint32_t fr_repair_clone(FrRepair *p,uint32_t source,uint32_t id)
@@ -69,7 +69,7 @@ static int fr_repair_entry(void *context,const uint8_t *e,uint32_t sector,uint32
     while(count<needed && fr_repair_valid(p,c)){
         if(fr_cancel(p->host))return IFS_FS_BUSY;
         const uint32_t next=fr_entry(p->original,c);
-        if(!next || (next>=0xff0u && next<0xff8u))break;
+        if(!next || (next>=p->g->cluster_count+2u && next>=0xff0u && next<0xff8u))break;
         if(p->seen[c]==id)break;
         p->seen[c]=id;
         if(p->owner[c]==UINT32_MAX)return IFS_FS_CORRUPT;
@@ -139,7 +139,7 @@ static int fr_repair_chains(void *context,uint64_t *repaired)
     for(uint32_t c=2u;c<limit;++c){
         if(fr_cancel(h)){rc=IFS_FS_BUSY;goto done;}
         uint32_t next=fr_entry(after,c);
-        if(next && !(next>=0xff0u && next<0xff8u) && !owners[c]){
+        if(next && !(next>=limit && next>=0xff0u && next<0xff8u) && !owners[c]){
             rc=IFS_FS_CORRUPT;goto done;
         }
     }
@@ -225,7 +225,6 @@ static int fr_trim(void *context,uint64_t at,uint64_t length)
     FIL table={0};table.obj.fs=&volume;
     for(uint32_t c=first;c<=last;++c){
         if(fr_cancel(h))return IFS_FS_BUSY;
-        if(c>=0xff0u)return IFS_FS_ACCESS;
         DWORD next=ifs_fatfs_native_next_cluster(&table,c);
         if(next==UINT32_MAX)return IFS_FS_IO_ERROR;
         if(next)return IFS_FS_ACCESS;
@@ -318,7 +317,7 @@ static int fr_retire(const IfsFsMediaTargetV2 *target,uint64_t at,uint64_t lengt
     for(uint32_t c=first;c<=last;++c){
         if(fr_cancel(h)){rc=IFS_FS_BUSY;goto done;}
         uint32_t next=fr_entry(fat,c);
-        if(c>=0xff0u || (next && next!=0xff7u)){rc=IFS_FS_ACCESS;goto done;}
+        if(next && next!=0xff7u){rc=IFS_FS_ACCESS;goto done;}
         if(!next){fr_set(after,c,0xff7u);++changed;}
     }
     if(!changed){rc=IFS_FS_OK;goto done;}

@@ -76,7 +76,7 @@ static int fh_fastmap(FatHandle *h)
     int rc=IFS_FS_OK;
     for(uint32_t n=0u;n<blocks;++n){
         if(io->cancelled && io->cancelled(io->context)){rc=IFS_FS_BUSY;goto done;}
-        if(c<2u || c>=volume.n_fatent || c>=0xff0u){rc=IFS_FS_CORRUPT;goto done;}
+        if(c<2u || c>=volume.n_fatent){rc=IFS_FS_CORRUPT;goto done;}
         if(n && c==prev+1u)++map[used-2u];
         else{
             if(used+2u>=cap){
@@ -94,7 +94,7 @@ static int fh_fastmap(FatHandle *h)
             /* Extra allocated clusters are not used by the logical file.
              * Leave them to CHECK, and use normal native seeking. */
             if(next<0xff8u)goto done;
-        }else if(next<2u || next>=volume.n_fatent || next>=0xff0u){
+        }else if(next<2u || next>=volume.n_fatent){
             rc=IFS_FS_CORRUPT;goto done;
         }
         prev=c;c=next;

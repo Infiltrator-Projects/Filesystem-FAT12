@@ -12,12 +12,13 @@
 extern const IfsFsModuleApiV2 *infiltrator_filesystem_api_v2(void);
 #define SECTOR 512u
 #define SECTORS 2880u
-static unsigned char media[SECTOR * SECTORS];
+static unsigned char media[SECTOR * 4111u];
+static size_t media_bytes=SECTOR * SECTORS;
 static unsigned writes;
 static int read_media(void *ctx,uint64_t at,void *buf,uint32_t length)
 {
     (void)ctx;
-    if (!buf || at>sizeof(media) || length>sizeof(media)-at) return -1;
+    if (!buf || at>media_bytes || length>media_bytes-at) return -1;
     memcpy(buf,media+(size_t)at,length);
     return 0;
 }
@@ -29,7 +30,7 @@ static int fail_read(void *ctx,uint64_t at,void *buf,uint32_t length)
 static int write_media(void *ctx,uint64_t at,const void *buf,uint32_t length)
 {
     (void)ctx;
-    if (!buf || at>sizeof(media) || length>sizeof(media)-at) return -1;
+    if (!buf || at>media_bytes || length>media_bytes-at) return -1;
     memcpy(media+(size_t)at,buf,length);
     ++writes;
     return 0;
@@ -96,7 +97,7 @@ int main(void)
     host.abi_version=IFS_FS_HOST_ABI_V2;
     host.structure_bytes=sizeof(host);
     host.capabilities=IFS_FS_HOST_READ_ONLY;
-    host.volume_bytes=sizeof(media);
+    host.volume_bytes=media_bytes;
     host.logical_sector_bytes=SECTOR;
     host.physical_sector_bytes=SECTOR;
     host.maximum_transfer_bytes=8192u;
@@ -147,7 +148,7 @@ int main(void)
         CHECK(reserved && sectors_per_fat && media[16]==2u);
         size_t fat0=(size_t)reserved*SECTOR;
         size_t fat1=fat0+(size_t)sectors_per_fat*SECTOR;
-        CHECK(fat1+3u<sizeof media);
+        CHECK(fat1+3u<media_bytes);
         const unsigned char original=media[fat0+1u];
         unsigned before=writes;
         for(unsigned marker=8u;marker<=15u;++marker) {
@@ -200,8 +201,8 @@ int main(void)
                       &extent_count)==IFS_FS_OK);
     CHECK(extent_count==1u && extents[0].logical_offset==0u);
     CHECK(extents[0].length==sizeof(payload)-1u);
-    CHECK(extents[0].physical_offset<sizeof(media) &&
-          extents[0].length<=sizeof(media)-extents[0].physical_offset);
+    CHECK(extents[0].physical_offset<media_bytes &&
+          extents[0].length<=media_bytes-extents[0].physical_offset);
     CHECK(memcmp(media+(size_t)extents[0].physical_offset,payload,
                  sizeof(payload)-1u)==0);
     CHECK(writes==map_writes);
@@ -226,6 +227,48 @@ int main(void)
     CHECK(memcmp(data,payload,sizeof(payload)-1u)==0);
     CHECK(core->write(mounted,"/TEST/RENAMED.TXT",0u,"x",1u)==IFS_FS_ACCESS);
     CHECK(volume_ops->repair(mounted,0u,&errors)==IFS_FS_ACCESS);
+    CHECK(core->unmount(mounted)==IFS_FS_OK);
+    /* Independently encode a maximal FAT12 volume: 4084 clusters, 12
+     * sectors per FAT and a 32-entry fixed root. Link a directory and
+     * a regular file through the highest geometrically valid numbers. */
+    media_bytes=SECTOR*4111u;
+    host.volume_bytes=media_bytes;
+    memset(media,0,media_bytes);
+    media[0]=0xebu;media[1]=0x3cu;media[2]=0x90u;
+    memcpy(media+3,"MSDOS5.0",8u);
+    media[12]=2u;media[13]=1u;media[14]=1u;media[16]=2u;
+    media[17]=32u;media[19]=0x0fu;media[20]=0x10u;
+    media[21]=0xf8u;media[22]=12u;media[24]=32u;media[26]=64u;
+    media[38]=0x29u;memcpy(media+43,"NO NAME    FAT12   ",19u);
+    media[510]=0x55u;media[511]=0xaau;
+    const unsigned clusters[]={0,1,0xff0u,0xff1u,0xff4u,0xff5u};
+    const unsigned values[]={0xff8u,0xfffu,0xff1u,0xfffu,0xff5u,0xfffu};
+    for(unsigned copy=0;copy<2u;++copy){
+        unsigned char *fat=media+(1u+copy*12u)*SECTOR;
+        for(unsigned k=0;k<sizeof clusters/sizeof clusters[0];++k){
+            unsigned c=clusters[k],v=values[k],at=c+c/2u;
+            if(c&1u){fat[at]=(unsigned char)((fat[at]&15u)|(v<<4));fat[at+1u]=(unsigned char)(v>>4);}
+            else{fat[at]=(unsigned char)v;fat[at+1u]=(unsigned char)((fat[at+1u]&240u)|(v>>8));}
+        }
+    }
+    unsigned char *root=media+25u*SECTOR;
+    memcpy(root,"UPPER      ",11u);root[11]=0x10u;root[26]=0xf0u;root[27]=0x0fu;
+    memcpy(root+32u,"UPPER   BIN",11u);root[43]=0x20u;root[58]=0xf4u;root[59]=0x0fu;
+    root[61]=4u;
+    memset(media+(27u+0xff4u-2u)*SECTOR,0x31,SECTOR);
+    memset(media+(27u+0xff5u-2u)*SECTOR,0x72,SECTOR);
+    CHECK(core->probe(&host,&variant)==IFS_FS_OK && variant==12u);
+    info.structure_bytes=sizeof(info);mounted=NULL;
+    CHECK(core->mount(&host,&mounted,&info)==IFS_FS_OK);
+    CHECK(volume_ops->check(mounted,0u,&errors)==IFS_FS_OK && errors==0u);
+    CHECK(defrag->map(mounted,"/UPPER",0u,extents,4u,&extent_count)==IFS_FS_OK);
+    CHECK(extent_count==1u && extents[0].length==1024u);
+    CHECK(defrag->map(mounted,"/UPPER.BIN",0u,extents,4u,&extent_count)==IFS_FS_OK);
+    CHECK(extent_count==1u && extents[0].length==1024u);
+    void *file_handle=NULL;uint32_t got=0;unsigned char last_byte=0;
+    CHECK(handles->open(mounted,"/UPPER.BIN",IFS_FS_OPEN_READ,&file_handle)==IFS_FS_OK);
+    CHECK(handles->pread(mounted,file_handle,1023u,&last_byte,1u,&got)==IFS_FS_OK && got==1u && last_byte==0x72u);
+    CHECK(handles->close(mounted,file_handle)==IFS_FS_OK);
     CHECK(core->unmount(mounted)==IFS_FS_OK);
     puts("FAT12-STRICT-COMMON-V2-NATIVE-ROUNDTRIP-PASS");
     return 0;

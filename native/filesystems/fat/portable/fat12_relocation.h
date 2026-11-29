@@ -98,7 +98,7 @@ static int fr_record(void *context,const uint8_t *e,uint32_t ds,uint32_t off)
     if(fr_cancel(w->host))return IFS_FS_BUSY;
     if(e[11]&0x10u){
         for(uint32_t steps=0u;steps<limit;++steps){
-            if(cluster<2u || cluster>=limit || cluster>=0xff0u || p->owner[cluster])
+            if(cluster<2u || cluster>=limit || p->owner[cluster])
                 return IFS_FS_CORRUPT;
             p->owner[cluster]=FR_PIN;
             uint32_t next=fr_entry(w->fat,cluster);
@@ -117,11 +117,11 @@ static int fr_record(void *context,const uint8_t *e,uint32_t ds,uint32_t off)
     f->size=size;f->first=(uint16_t)p->slot_count;f->count=(uint16_t)blocks;
     for(uint32_t n=0u;n<blocks;++n){
         if(fr_cancel(w->host))return IFS_FS_BUSY;
-        if(cluster<2u || cluster>=limit || cluster>=0xff0u || p->owner[cluster])
+        if(cluster<2u || cluster>=limit || p->owner[cluster])
             return IFS_FS_CORRUPT;
         uint32_t next=fr_entry(w->fat,cluster);
         if((n+1u==blocks && next<0xff8u) ||
-           (n+1u<blocks && (next<2u || next>=limit || next>=0xff0u)))
+           (n+1u<blocks && (next<2u || next>=limit)))
             return IFS_FS_CORRUPT;
         int rc=ifs_fs_host_read_bytes_v2(w->host,fr_offset(g,cluster),w->data,unit);
         if(rc!=IFS_FS_OK)return rc;
@@ -208,10 +208,9 @@ static int fr_plan(void *context,const char *path,uint32_t policy,void **out)
         const uint16_t value=fr_entry(fat,c);
         if(!value){
             if(p->owner[c]){rc=IFS_FS_CORRUPT;goto done;}
-            if(c>=0xff0u)p->owner[c]=FR_PIN;
-            else ++p->free_count;
+            ++p->free_count;
         }else if(!p->owner[c]){
-            if(value<0xff0u || value>0xff7u){rc=IFS_FS_CORRUPT;goto done;}
+            if(value<limit || value<0xff0u || value>0xff7u){rc=IFS_FS_CORRUPT;goto done;}
             p->owner[c]=FR_PIN;
         }
     }
@@ -273,7 +272,7 @@ static int fr_move(FatRelocPlan *p,uint32_t slot,uint32_t dest,
     const uint32_t sector=g->bytes_per_sector,unit=g->cluster_bytes;
     const uint32_t fat_bytes=(uint32_t)g->sectors_per_fat*sector;
     if(slot>=p->slot_count || dest<2u || dest>=g->cluster_count+2u ||
-       dest>=0xff0u || p->owner[dest] || fr_entry(fat,dest))
+       p->owner[dest] || fr_entry(fat,dest))
         return IFS_FS_CORRUPT;
     FatRelocSlot *s=&p->slots[slot];
     FatRelocFile *f=&p->files[s->file];
@@ -494,7 +493,7 @@ static int fr_verify(void *context,void *token)
     rc=ifs_fs_host_read_bytes_v2(h,g->fat_offset,fat,(uint32_t)g->sectors_per_fat*g->bytes_per_sector);
     if(rc!=IFS_FS_OK)goto done;
     uint32_t free_count=0u;
-    for(uint32_t c=2u;c<g->cluster_count+2u && c<0xff0u;++c)
+    for(uint32_t c=2u;c<g->cluster_count+2u;++c)
         if(!fr_entry(fat,c))++free_count;
     if(free_count!=p->free_count){rc=IFS_FS_CORRUPT;goto done;}
     uint8_t dir[4096];
@@ -537,7 +536,7 @@ typedef struct {uint32_t first,bytes;char path[20];} FrLost;
 static int fr_lost_candidate(const FatRelocPlan *p,const uint8_t *fat,uint32_t c)
 {
     uint32_t v=fr_entry(fat,c);
-    return !p->owner[c] && v && !(v>=0xff0u && v<=0xff7u);
+    return !p->owner[c] && v && !(v>=p->geometry.cluster_count+2u && v>=0xff0u && v<=0xff7u);
 }
 static int fr_recover_foreign(void *context,const IfsClassicFatVolume *g,uint64_t *repaired)
 {
@@ -571,9 +570,9 @@ static int fr_recover_foreign(void *context,const IfsClassicFatVolume *g,uint64_
         if(!fr_lost_candidate(p,fat,n))continue;
         ++orphaned;
         uint32_t next=fr_entry(fat,n);
-        if(n>=0xff0u || (next<0xff8u &&
-           (next<2u || next>=limit || next>=0xff0u ||
-            !fr_lost_candidate(p,fat,next) || ++incoming[next]>1u))){
+        if(next<0xff8u &&
+           (next<2u || next>=limit ||
+            !fr_lost_candidate(p,fat,next) || ++incoming[next]>1u)){
             rc=IFS_FS_CORRUPT;goto done;
         }
     }

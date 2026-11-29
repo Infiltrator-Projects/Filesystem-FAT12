@@ -152,7 +152,7 @@ static int fj_walk_directories(const IfsFsHostRuntimeV2 *h,const IfsClassicFatVo
             uint32_t base,nsectors;
             if(!cluster){base=root;nsectors=data-root;}
             else{
-                if(cluster<2u || cluster>=limit || cluster>=0xff0u || seen[cluster]){
+                if(cluster<2u || cluster>=limit || seen[cluster]){
                     rc=IFS_FS_CORRUPT;goto done;
                 }
                 seen[cluster]=1u;
@@ -171,7 +171,7 @@ static int fj_walk_directories(const IfsFsHostRuntimeV2 *h,const IfsClassicFatVo
                         if(e[0]=='.' && (e[1]==' ' || (e[1]=='.' && e[2]==' ')))continue;
                         uint32_t child=fj_u16(e+26);
                         if(fj_u16(e+20) || child<2u || child>=limit ||
-                           child>=0xff0u || count>=limit){
+                           count>=limit){
                             rc=IFS_FS_CORRUPT;goto done;
                         }
                         queue[count++]=(uint16_t)child;
@@ -185,7 +185,7 @@ static int fj_walk_directories(const IfsFsHostRuntimeV2 *h,const IfsClassicFatVo
             uint32_t next=fj_u16(fat+at);
             next=(cluster&1u)?next>>4:next&0xfffu;
             if(next>=0xff8u)break;
-            if(next<2u || next>=limit || next>=0xff0u){rc=IFS_FS_CORRUPT;goto done;}
+            if(next<2u || next>=limit){rc=IFS_FS_CORRUPT;goto done;}
             cluster=next;
         }while(1);
         if(head==count)break;

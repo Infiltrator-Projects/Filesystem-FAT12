@@ -1325,7 +1325,7 @@ static int common_v2_directory_map(const char *path,uint64_t first,
            common_session.host.cancelled(common_session.host.context)){
             result=IFS_FS_BUSY;goto done;
         }
-        if(cluster<2u || cluster>=volume.n_fatent || cluster>=0xff0u)
+        if(cluster<2u || cluster>=volume.n_fatent)
             goto done;
         const uint64_t physical=((uint64_t)volume.database+
             (uint64_t)(cluster-2u)*volume.csize)*device.sector_bytes;
@@ -1345,7 +1345,7 @@ static int common_v2_directory_map(const char *path,uint64_t first,
         if(next>=0xff8u && next<=0xfffu){
             result=count?IFS_FS_OK:IFS_FS_END;goto done;
         }
-        if(next<2u || next>=volume.n_fatent || next>=0xff0u)goto done;
+        if(next<2u || next>=volume.n_fatent)goto done;
         cluster=next;
     }
 done:
@@ -1529,7 +1529,7 @@ static int common_allocation_map(void *context,uint64_t first,
             if(value==1u || (value>=volume.n_fatent && value<0xff0u))
                 return IFS_FS_CORRUPT;
             state=!value?IFS_FS_SPACE_FREE:
-                value>=0xff0u && value<=0xff7u?IFS_FS_SPACE_RESERVED:
+                value>=volume.n_fatent && value>=0xff0u && value<=0xff7u?IFS_FS_SPACE_RESERVED:
                 IFS_FS_SPACE_ALLOCATED;
             end=base+(uint64_t)(cluster-1u)*unit;
         }

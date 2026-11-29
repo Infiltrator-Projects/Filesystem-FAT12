@@ -5947,10 +5947,10 @@ FRESULT f_expand (
 	{
 		/* A run must not wrap across the end of the allocation domain.
 		 * Try the allocation hint first, then the complete linear domain.
-		 * Reserved marker-valued cluster numbers cannot be chain links. */
+		 * For FAT12/16, the BPB-derived cluster count defines the valid link domain. */
 		DWORD limit=fs->n_fatent;
-		DWORD ceiling=fs->fs_type==FS_FAT12?0xff0u:
-			(fs->fs_type==FS_FAT16?0xfff0u:0x0ffffff0u);
+		DWORD ceiling=fs->fs_type==FS_FAT12?0xff6u:
+			(fs->fs_type==FS_FAT16?0xfff6u:0x0ffffff0u);
 		if(limit>ceiling)limit=ceiling;
 		if(limit<=2u || tcl>limit-2u)LEAVE_FF(fs,FR_DENIED);
 		if(stcl<2u || stcl>=limit)stcl=2u;

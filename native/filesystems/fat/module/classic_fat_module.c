@@ -166,7 +166,7 @@ static int fsck_claim(const IfsClassicFatIo *io, const IfsClassicFatVolume *v,
             if(!directory && n+1u!=wanted) ++*errors;
             return 0;
         }
-        if(next<2u || next>max || next>=0xff0u) {++*errors;return 1;}
+        if(next<2u || next>max) {++*errors;return 1;}
         c=next;
     }
     ++*errors;
@@ -250,7 +250,7 @@ int ifs_classic_fat_check(const IfsClassicFatIo *io,
                 uint16_t next;
                 if(fat_entry(io,v,c,&next)!=0) return -1;
                 if(next>=0xff8u) break;
-                if(next<2u || next>max || next>=0xff0u) {++errors;break;}
+                if(next<2u || next>max) {++errors;break;}
                 c=next;
             }
         }
@@ -260,7 +260,7 @@ int ifs_classic_fat_check(const IfsClassicFatIo *io,
         uint16_t next;
         if(fat_entry(io,v,cluster,&next)!=0) return -1;
         if(next!=0u && next!=0xff7u &&
-           !(next>=0xff0u && next<=0xff6u) && !owners[cluster])
+           !(next>max && next>=0xff0u && next<=0xff6u) && !owners[cluster])
             ++errors;
     }
     *errors_out=errors;
