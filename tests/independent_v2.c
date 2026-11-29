@@ -417,6 +417,64 @@ static void boot_state_suite(Image *i,unsigned width)
     OK(fs->unmount(v));REQUIRE(!(i->p[37]&1u));
     puts("CLASSIC FAT BOOT DIRTY STATE PASS");
 }
+/* Independent classic BPB width classification at the exact cutover.
+ * The string label is deliberately incorrect; the count is authoritative.
+ * Also prove that an otherwise matching invalid media byte is rejected. */
+static void boundary_suite(unsigned width)
+{
+    for(unsigned clusters=4084u;clusters<=4087u;++clusters){
+        unsigned bits=clusters<4085u?12u:16u,spf=bits==12u?12u:17u;
+        unsigned sectors=1u+2u*spf+32u+clusters;
+        Image i={.bytes=sectors*512u,.sector=512};
+        i.p=calloc(1,i.bytes);REQUIRE(i.p);
+        unsigned char *b=i.p;b[0]=0xeb;b[1]=0x3c;b[2]=0x90;
+        memcpy(b+3,"MSDOS5.0",8);b[12]=2;b[13]=1;b[14]=1;b[16]=2;
+        b[18]=2;b[19]=(unsigned char)sectors;b[20]=(unsigned char)(sectors>>8);
+        b[21]=0xf8;b[22]=(unsigned char)spf;b[24]=32;b[26]=64;
+        b[38]=0x29;memcpy(b+43,"NO NAME    ",11);
+        memcpy(b+54,bits==12u?"FAT16   ":"FAT12   ",8);
+        b[510]=0x55;b[511]=0xaa;
+        for(unsigned k=0;k<2;++k){
+            unsigned char *f=b+(1u+k*spf)*512u;
+            f[0]=0xf8;f[1]=f[2]=f[3]=255;
+            if(bits==12u)f[3]=0; /* FAT12 entries 0 and 1 occupy 3 bytes */
+        }
+        IfsFsHostRuntimeV2 h=host(&i);
+        h.capabilities=IFS_FS_HOST_READ_ONLY;h.write_at=NULL;h.flush=NULL;
+        uint32_t variant=0;
+        int rc=fs->probe(&h,&variant);
+        if(bits==width){
+            OK(rc);REQUIRE(variant==width);
+            void *v=NULL;IfsFsVolumeInfoV2 info={.structure_bytes=sizeof info};
+            OK(fs->mount(&h,&v,&info));uint64_t errors=99;
+            OK(vol->check(v,0,&errors));REQUIRE(!errors);
+            OK(fs->unmount(v));REQUIRE(!i.writes);
+            b[21]=0x12;
+            for(unsigned k=0;k<2;++k)b[(1u+k*spf)*512u]=0x12;
+            REQUIRE(fs->probe(&h,&variant)==IFS_FS_NOT_FOUND);
+        }else REQUIRE(rc==IFS_FS_NOT_FOUND);
+        free(i.p);
+    }
+    if(width==16u){
+        unsigned accepted=0,rejected=0;
+        /* The native formatter has a 64-sector reserved journal and
+         * 512-entry fixed root. Exercise candidate sizes around the
+         * compatibility boundary rather than trusting a producer label. */
+        for(unsigned sectors=4200u;sectors<=4236u;++sectors){
+            Image i={.bytes=sectors*512u,.sector=512};
+            i.p=calloc(1,i.bytes);REQUIRE(i.p);
+            IfsFsHostRuntimeV2 h=host(&i);
+            int rc=vol->format(&h,16u,NULL,0);
+            if(rc==IFS_FS_OK){
+                Geometry g=geometry(&i,16u);
+                REQUIRE(g.clusters>=4087u);++accepted;
+            }else{REQUIRE(!i.writes);++rejected;}
+            free(i.p);
+        }
+        REQUIRE(accepted && rejected);
+    }
+    puts("CLASSIC FAT WIDTH BOUNDARIES AND MEDIA DESCRIPTOR PASS");
+}
 static void maintenance_suite(Image *i,unsigned width,const IfsFsModuleApiV2 *api)
 {
     const IfsFsMetadataOpsV2 *meta=(const void*)ifs_fs_group_v2(api,IFS_FS_GROUP_METADATA);
@@ -539,7 +597,7 @@ int main(int argc,char **argv)
     Image i={.bytes=width==12u?1440u*1024u:16u*1024u*1024u,.sector=512};
     i.p=calloc(1,i.bytes);REQUIRE(i.p);
     int rc=0;
-    if(argc==3){model_suite(&i,width);maintenance_suite(&i,width,api);boot_state_suite(&i,width);dos1_suite(width);}
+    if(argc==3){model_suite(&i,width);maintenance_suite(&i,width,api);boot_state_suite(&i,width);boundary_suite(width);dos1_suite(width);}
     else if(!strcmp(argv[3],"namespace-audit"))rc=namespace_audit(&i,width,argv[4]);
     else {REQUIRE(!strcmp(argv[3],"native") || !strcmp(argv[3],"foreign"));exchange(&i,width,argv[3],argv[4]);}
     free(i.p);REQUIRE(!dlclose(lib));return rc;

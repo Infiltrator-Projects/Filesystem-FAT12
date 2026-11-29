@@ -40,3 +40,7 @@ The test fixtures are retained as executable failing requirements. Initial canon
 - ChaN: https://elm-chan.org/fsw/ff/doc/config.html
 
 This is a focused source comparison plus independent media testing, not a proof that every line of every external implementation has been exhaustively compared. Production defects identified here require native fixes and new green qualification before claiming completion.
+
+## Implemented after the differential audit
+
+Native namespace detection and staged conservative repair now handle all seven corruption fixtures. Repaired media must pass an independent dosfstools check and a second idempotent repair. Invalid long-name sequences are removed while retaining the short alias and payload; recovery aliases are collision-checked. OEM multibyte names use the active native codepage. Both providers publish the classic extended-BPB dirty bit only on durable exclusive write leases, and clear it only after a clean check and flush. The mutable bit is excluded from native redo-journal identity. The four historical DOS 1.x floppy geometries are now parsed and mounted directly without modifying or synthesizing a BPB. The normal BPB parser rejects invalid media descriptors. Remaining work includes host timezone policy, simultaneous mounts, explicit ambiguous-mirror selection and undelete policy. Release qualification determines the status of each exact commit.

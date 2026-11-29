@@ -97,7 +97,8 @@ int ifs_classic_fat_probe(const IfsClassicFatIo *io, IfsClassicFatVolume *v)
     const uint32_t total = le16(boot + 19) ? le16(boot + 19) : le32(boot + 32);
     if ((bps != 512u && bps != 1024u && bps != 2048u && bps != 4096u) ||
         !pow2(spc) || spc > 128u || !reserved || !copies || copies > 4u ||
-        !roots || !spf || !total || le16(boot + 11) != bps)
+        !roots || !spf || !total || le16(boot + 11) != bps ||
+        (boot[21]!=0xf0u && boot[21]<0xf8u))
         return -1;
 
     const uint64_t root_sectors = ((uint64_t)roots * 32u + bps - 1u) / bps;
