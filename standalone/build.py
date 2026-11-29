@@ -121,6 +121,12 @@ def build(profile, module):
     return flags
 
 def test(module):
+    # Independent black-box oracle: no internal native parser linkage.
+    independent = module.parent / f"fat{WIDTH}-independent-test"
+    run([os.environ.get("CC", "cc"), "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror",
+         "-I", ROOT / "src/infiltratr-common/include", ROOT / "tests/independent_v2.c",
+         "-ldl", "-o", independent])
+    run([independent, module, str(WIDTH)])
     exe = module.parent / f"fat{WIDTH}-module-test"
     run([os.environ.get("CC", "cc"), "-std=c11", "-O2",
          "-Wall", "-Wextra", "-Werror", "-I", ROOT / "src/infiltratr-common/include",
@@ -190,6 +196,7 @@ def embedded_source_files():
     return []
 
 def cleanup_test_artifacts(module):
+    (module.parent / f"fat{WIDTH}-independent-test").unlink(missing_ok=True)
     (module.parent / f"fat{WIDTH}-module-test").unlink(missing_ok=True)
     (module.parent / f"fat{WIDTH}-common-format-test").unlink(missing_ok=True)
 
@@ -209,7 +216,7 @@ def release_source_files():
             q.startswith("standalone/") or q.startswith("docs/") or
             q in ("README.md", "VERSION", "MIGRATION-PROVENANCE.md",
                   f"tests/fat{WIDTH}_module_test.c",
-                  "tests/fatfs_common_format_test.c")
+                  "tests/fatfs_common_format_test.c", "tests/independent_v2.c")
         )
         if selected and (ROOT / p).is_file() and not (ROOT / p).is_symlink():
             chosen.append(p)
