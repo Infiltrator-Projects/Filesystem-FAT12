@@ -213,6 +213,103 @@ static void exchange(Image *i,unsigned width,const char *mode,const char *filena
     OK(fs->unmount(v));
     FILE *f=fopen(filename,"wb");REQUIRE(f);REQUIRE(fwrite(i->p,1,i->bytes,f)==i->bytes);REQUIRE(!fclose(f));
 }
+
+/* Corruption fixtures are made independently of CHECK/REPAIR. A canonical
+ * checker must identify every one as damaged, without changing the media.
+ * Do not invert expectations to accept a provider's current limitations.
+ */
+static unsigned char *root_entry(Image *i,const Geometry *g,const char *shortname)
+{
+    for(unsigned j=0;j<le16(i->p+17);++j){
+        unsigned char *q=i->p+g->root+32u*j;
+        if(!q[0])break;
+        if(q[11]!=15u && !memcmp(q,shortname,11))return q;
+    }
+    return NULL;
+}
+static void save_fixture(const Image *i,const char *dir,const char *name)
+{
+    char path[4096];
+    int n=snprintf(path,sizeof path,"%s/%s.img",dir,name);
+    REQUIRE(n>0 && (size_t)n<sizeof path);
+    FILE *f=fopen(path,"wb");REQUIRE(f);
+    REQUIRE(fwrite(i->p,1,i->bytes,f)==i->bytes);REQUIRE(!fclose(f));
+}
+static int namespace_audit(Image *i,unsigned width,const char *dir)
+{
+    static const char *names[]={"duplicate-short-name","illegal-short-name",
+        "lfn-checksum","orphan-lfn","wrong-dot","wrong-dotdot","label-conflict"};
+    unsigned missed=0;
+    for(unsigned test=0;test<sizeof names/sizeof names[0];++test){
+        IfsFsHostRuntimeV2 h=host(i);void *v=NULL;
+        IfsFsVolumeInfoV2 info={.structure_bytes=sizeof info};uint64_t errors=99;
+        OK(vol->format(&h,width,NULL,0));
+        OK(fs->mount(&h,&v,&info));
+        OK(fs->create(v,"/FIRST.TXT",IFS_FS_ENTRY_FILE));
+        OK(fs->create(v,"/SECOND.TXT",IFS_FS_ENTRY_FILE));
+        OK(fs->create(v,"/Long filename for audit.txt",IFS_FS_ENTRY_FILE));
+        OK(fs->create(v,"/PARENT",IFS_FS_ENTRY_DIRECTORY));
+        OK(fs->create(v,"/PARENT/CHILD",IFS_FS_ENTRY_DIRECTORY));
+        OK(vol->set_label(v,"AUDIT"));
+        OK(vol->check(v,0,&errors));REQUIRE(!errors);
+        OK(fs->unmount(v));
+        Geometry g=geometry(i,width);
+        unsigned char *first=root_entry(i,&g,"FIRST   TXT");
+        unsigned char *second=root_entry(i,&g,"SECOND  TXT");
+        unsigned char *parent=root_entry(i,&g,"PARENT     ");
+        REQUIRE(first && second && parent);
+        if(test==0)memcpy(second,first,11);
+        else if(test==1)first[0]=' ';
+        else if(test==2 || test==3){
+            unsigned char *lfn=NULL;
+            for(unsigned j=0;j<le16(i->p+17);++j){
+                unsigned char *q=i->p+g.root+32u*j;
+                if(!q[0])break;
+                if(q[11]==15u){lfn=q;break;}
+            }
+            REQUIRE(lfn);
+            if(test==2)lfn[13]^=0x5au;
+            else {
+                unsigned char *q=lfn;
+                while(q< i->p+g.data && q[11]==15u)q+=32u;
+                REQUIRE(q<i->p+g.data && q[0] && q[0]!=0xe5);
+                q[0]=0xe5;
+            }
+        }else if(test==4 || test==5){
+            unsigned p=le16(parent+26);REQUIRE(p>=2 && p<g.clusters+2);
+            unsigned char *d=i->p+g.data+(size_t)(p-2u)*g.unit;
+            REQUIRE(d[0]=='.' && d[32]=='.' && d[33]=='.');
+            unsigned char *child=NULL;
+            for(unsigned j=2;j<g.unit/32u;++j){
+                unsigned char *q=d+32u*j;
+                if(!memcmp(q,"CHILD      ",11)){child=q;break;}
+            }
+            REQUIRE(child);
+            unsigned c=le16(child+26);REQUIRE(c>=2 && c<g.clusters+2);
+            unsigned char *cd=i->p+g.data+(size_t)(c-2u)*g.unit;
+            unsigned char *dot=cd+(test==4?0u:32u);
+            REQUIRE(dot[0]=='.');
+            dot[26]=dot[27]=0; /* neither child's self nor parent is root */
+        }else memcpy(i->p+43,"CONFLICT   ",11);
+        save_fixture(i,dir,names[test]);
+        h.capabilities=IFS_FS_HOST_READ_ONLY;h.write_at=NULL;h.flush=NULL;
+        unsigned writes=i->writes;v=NULL;errors=0;
+        int rc=fs->mount(&h,&v,&info);
+        int detected=rc==IFS_FS_CORRUPT;
+        if(rc==IFS_FS_OK){
+            rc=vol->check(v,0,&errors);
+            detected=(rc==IFS_FS_OK && errors>0) || rc==IFS_FS_CORRUPT;
+            OK(fs->unmount(v));
+        }
+        REQUIRE(i->writes==writes);
+        printf("%s: %s (status %d, errors %llu)\n",names[test],
+               detected?"DETECTED":"MISSED",rc,(unsigned long long)errors);
+        if(!detected)++missed;
+    }
+    printf("Namespace corruption: %u/%zu missed\n",missed,sizeof names/sizeof names[0]);
+    return missed?1:0;
+}
+
 int main(int argc,char **argv)
 {
     REQUIRE(argc==3 || argc==5);
@@ -227,7 +324,9 @@ int main(int argc,char **argv)
     REQUIRE(fs && vol && handles && defrag && allocation && fs->header.capabilities==IFS_FS_CORE_ALL);
     Image i={.bytes=width==12u?1440u*1024u:16u*1024u*1024u,.sector=512};
     i.p=calloc(1,i.bytes);REQUIRE(i.p);
+    int rc=0;
     if(argc==3)model_suite(&i,width);
+    else if(!strcmp(argv[3],"namespace-audit"))rc=namespace_audit(&i,width,argv[4]);
     else {REQUIRE(!strcmp(argv[3],"native") || !strcmp(argv[3],"foreign"));exchange(&i,width,argv[3],argv[4]);}
-    free(i.p);REQUIRE(!dlclose(lib));return 0;
+    free(i.p);REQUIRE(!dlclose(lib));return rc;
 }

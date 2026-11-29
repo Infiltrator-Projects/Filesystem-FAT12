@@ -1,0 +1,17 @@
+name: Independent canonical FAT namespace corruption audit
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  corruption-audit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install test-only canonical oracle
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends build-essential binutils python3 cmake dosfstools
+      - name: Detect namespace corruption independently
+        run: make namespace-audit
