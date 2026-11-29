@@ -13,3 +13,5 @@ Existing targeted repair, power-loss, firmware, format-profile and packaging che
 ## Maintenance and firmware profile
 
 The independent harness also checks declared and absent capabilities, raw timestamp fields, persistent attributes and labels, actual fragmented-file compaction under both policies, post-relocation payload and allocation invariants, mirror corruption with independent source selection, scrub, trim of free-only ranges, native bad-cluster retirement and 4 KiB host access. The old separate-driver workflow is replaced by a test of the exact embedded Common V2 firmware ELF, using a hosted callback shim; this is not a claim of execution under UEFI itself.
+
+The independent harness now exercises interleaved simultaneous volumes and persistent handles, explicit deleted-file recovery and allocation accounting after restoration. A separate mandatory OVMF test loads the exact firmware ELF with BOOT's actual authenticated mapper, performs Common V2 operations against real EFI Block I/O devices, and checks the resulting media with dosfstools and mtools. Physical hardware and platform Secure Boot qualification remain distinct.

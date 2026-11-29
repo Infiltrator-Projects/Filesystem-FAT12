@@ -50,8 +50,8 @@ timeout 120 qemu-system-x86_64 -machine q35,accel=tcg -cpu max -m 512 -display n
  -fw_cfg name=opt/org.tianocore/UninstallMemAttrProtocol,string=no \
  -drive "if=pflash,format=raw,readonly=on,file=$ovmf/OVMF_CODE_4M.fd" -drive "if=pflash,format=raw,file=$work/vars.fd" \
  -drive "if=none,format=raw,id=boot,file=$work/boot.img" -device virtio-blk-pci,drive=boot,bootindex=1 \
- -drive "if=none,format=raw,id=a,file=$work/A.img" -device virtio-blk-pci,drive=a \
- -drive "if=none,format=raw,id=b,file=$work/B.img" -device virtio-blk-pci,drive=b \
+ -drive "if=none,format=raw,id=a,file=$work/A.img" -device virtio-blk-pci,drive=a,bootindex=2 \
+ -drive "if=none,format=raw,id=b,file=$work/B.img" -device virtio-blk-pci,drive=b,bootindex=3 \
  -debugcon "file:$work/debug.log" -global isa-debugcon.iobase=0xe9 -device isa-debug-exit,iobase=0xf4,iosize=0x04 || status=$?
 cat "$work/debug.log"
 test "$status" = 33

@@ -64,12 +64,25 @@ static void *load_elf(EFI_HANDLE image,UINTN *bytes){
     UINTN got=*bytes;TEST(!EFI_ERROR(uefi_call_wrapper(file->Read,3,file,&got,p)) && got==*bytes);
     TEST(!EFI_ERROR(uefi_call_wrapper(file->Close,1,file)));TEST(!EFI_ERROR(uefi_call_wrapper(root->Close,1,root)));return p;
 }
+static void number(uint64_t value){
+    char b[24];unsigned n=0;do{b[n++]=(char)('0'+value%10u);value/=10u;}while(value);
+    while(n){byte((unsigned char)b[--n]);}byte(' ');
+}
 static void find_media(Medium disks[2]){
+    /* The boot manager may only connect the boot ESP controller. Connect
+     * all disposable VM controllers before enumerating Block I/O. */
+    for(unsigned pass=0;pass<2;++pass){
+        EFI_HANDLE *all=NULL;UINTN total=0;
+        TEST(!EFI_ERROR(uefi_call_wrapper(BS->LocateHandleBuffer,5,AllHandles,NULL,NULL,&total,&all)));
+        for(UINTN k=0;k<total;++k)(void)uefi_call_wrapper(BS->ConnectController,4,all[k],NULL,NULL,TRUE);
+        FreePool(all);
+    }
     EFI_HANDLE *list=NULL;UINTN count=0;unsigned found=0;
     TEST(!EFI_ERROR(uefi_call_wrapper(BS->LocateHandleBuffer,5,ByProtocol,&BlockIoProtocol,NULL,&count,&list)));
     for(UINTN k=0;k<count;++k){
         EFI_BLOCK_IO *io=NULL;
         if(EFI_ERROR(uefi_call_wrapper(BS->HandleProtocol,3,list[k],&BlockIoProtocol,(void **)&io)))continue;
+        if(io && io->Media){logstr("block bytes/logical/ro/alignment/present: ");number((io->Media->LastBlock+1u)*io->Media->BlockSize);number(io->Media->LogicalPartition);number(io->Media->ReadOnly);number(io->Media->IoAlign);number(io->Media->MediaPresent);byte('\n');}
         if(!io || !io->Media || !io->Media->MediaPresent || io->Media->LogicalPartition || io->Media->ReadOnly ||
             io->Media->BlockSize!=512 || io->Media->IoAlign>4096 || io->Media->LastBlock+1u!=BYTES/512u)continue;
         TEST(found<2);disks[found++]=(Medium){io,io->Media->MediaId};
