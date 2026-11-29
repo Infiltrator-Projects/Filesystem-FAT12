@@ -61,6 +61,11 @@ static void fh_forget(FatHandle *h)
  * handle. Limit traversal by the logical file length so corrupt loops
  * cannot hang upstream CREATE_LINKMAP. Adjacent clusters collapse into
  * one run. Allocation failure merely disables this optional accelerator. */
+static void fh_dropmap(FatHandle *h)
+{
+    if(h->map){common_session.host.release(common_session.host.context,h->map);h->map=NULL;}
+    h->native.file.cltbl=NULL;
+}
 static int fh_fastmap(FatHandle *h)
 {
     FIL *f=&h->native.file;
@@ -163,6 +168,7 @@ static int fh_read(void *v,void *token,uint64_t off,void *buf,uint32_t cap,uint3
     if(!(h->flags&IFS_FS_OPEN_READ))return IFS_FS_ACCESS;
     FIL *f=&h->native.file;
     if(off>=f_size(f) || !cap)return IFS_FS_OK;
+    if(!h->map && (h->flags&IFS_FS_OPEN_WRITE)){int mapped=fh_fastmap(h);if(mapped!=IFS_FS_OK)return mapped;}
     uint32_t n=(uint32_t)((uint64_t)f_size(f)-off<cap?(uint64_t)f_size(f)-off:cap);
     FRESULT fr=f_lseek(f,(FSIZE_t)off);UINT actual=0;
     if(fr==FR_OK)fr=f_read(f,buf,n,&actual);
@@ -182,6 +188,7 @@ static int fh_write(void *v,void *token,uint64_t off,const void *buf,uint32_t le
     if(!len)return IFS_FS_OK;
     FIL *f=&h->native.file;
     int capacity=growth_capacity(f,(FSIZE_t)off+len);if(capacity!=IFS_FS_OK)return capacity;
+    fh_dropmap(h);
     FRESULT fr=prefer_contiguous(f,(FSIZE_t)off+len);UINT actual=0;
     if(fr==FR_OK)fr=f_lseek(f,(FSIZE_t)off);
     if(fr==FR_OK && f_tell(f)!=(FSIZE_t)off){
@@ -201,6 +208,7 @@ static int fh_resize(void *v,void *token,uint64_t size)
     if(size>UINT32_MAX)return IFS_FS_UNSUPPORTED;
     FIL *f=&h->native.file;
     int capacity=growth_capacity(f,(FSIZE_t)size);if(capacity!=IFS_FS_OK)return capacity;
+    fh_dropmap(h);
     FRESULT fr=prefer_contiguous(f,(FSIZE_t)size);
     if(fr==FR_OK)fr=f_lseek(f,(FSIZE_t)size);
     int clipped=fr==FR_OK && f_tell(f)!=(FSIZE_t)size;

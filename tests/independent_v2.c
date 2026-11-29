@@ -849,6 +849,50 @@ static void io_efficiency_suite(Image *i,unsigned width)
     puts("INDEPENDENT CONTIGUOUS TRANSFER AND PAGINATION CACHE PASS");
 }
 
+
+/* Lookups reuse only a verified directory slot, not stale metadata.
+ * Rename, deletion, recreation and long-name aliases must invalidate it. */
+static void directory_cache_suite(Image *i,unsigned width)
+{
+    IfsFsHostRuntimeV2 h=host(i);void *v=NULL,*f=NULL;
+    IfsFsVolumeInfoV2 info={.structure_bytes=sizeof info};
+    OK(vol->format(&h,width,NULL,0));OK(fs->mount(&h,&v,&info));
+    OK(fs->create(v,"/DIR",IFS_FS_ENTRY_DIRECTORY));
+    for(unsigned j=0;j<72;++j){
+        char path[40];snprintf(path,sizeof path,"/DIR/F%03u.TXT",j);
+        OK(fs->create(v,path,IFS_FS_ENTRY_FILE));
+    }
+    OK(fs->create(v,"/DIR/Repeated long filename.bin",IFS_FS_ENTRY_FILE));
+    OK(fs->write(v,"/DIR/Repeated long filename.bin",0,"old",3));
+    char name[300];IfsFsEntryV2 e={.structure_bytes=sizeof e,.name=name,.name_capacity=sizeof name};
+    unsigned reads=i->reads;OK(fs->stat(v,"/DIR/Repeated long filename.bin",&e));
+    unsigned cold=i->reads-reads;
+    reads=i->reads;OK(fs->stat(v,"/DIR/Repeated long filename.bin",&e));
+    REQUIRE(i->reads-reads<cold && e.size_bytes==3);
+    OK(fs->rename(v,"/DIR/Repeated long filename.bin","/DIR/Another name.bin"));
+    REQUIRE(fs->stat(v,"/DIR/Repeated long filename.bin",&e)==IFS_FS_NOT_FOUND);
+    OK(fs->create(v,"/DIR/Repeated long filename.bin",IFS_FS_ENTRY_FILE));
+    OK(fs->stat(v,"/DIR/Repeated long filename.bin",&e));REQUIRE(!e.size_bytes);
+    OK(fs->stat(v,"/DIR/Another name.bin",&e));REQUIRE(e.size_bytes==3);
+    OK(fs->remove(v,"/DIR/F030.TXT"));
+    OK(fs->create(v,"/DIR/NEW.TXT",IFS_FS_ENTRY_FILE));
+    REQUIRE(fs->stat(v,"/DIR/F030.TXT",&e)==IFS_FS_NOT_FOUND);
+    OK(fs->stat(v,"/DIR/NEW.TXT",&e));
+    /* Read/write handles build an extent map lazily and discard it before
+     * any chain mutation, including shrinking and regrowing the same file. */
+    OK(handles->open(v,"/DIR/Another name.bin",IFS_FS_OPEN_READ|IFS_FS_OPEN_WRITE,&f));
+    unsigned length=info.block_bytes*3u;unsigned char *buf=malloc(length),*actual=malloc(length);REQUIRE(buf && actual);
+    memset(buf,0x6c,length);uint32_t n=0;
+    OK(handles->pwrite(v,f,0,buf,length,&n));REQUIRE(n==length);
+    OK(handles->pread(v,f,0,actual,length,&n));REQUIRE(n==length && !memcmp(buf,actual,length));
+    OK(handles->resize(v,f,1));OK(handles->resize(v,f,length));
+    OK(handles->pread(v,f,0,actual,length,&n));REQUIRE(n==length && actual[0]==0x6c);
+    for(unsigned j=1;j<length;++j)REQUIRE(!actual[j]);
+    OK(handles->close(v,f));free(buf);free(actual);
+    uint64_t errors=99;OK(vol->check(v,0,&errors));REQUIRE(!errors);
+    OK(fs->unmount(v));puts("INDEPENDENT DIRECTORY AND MUTABLE HANDLE CACHE PASS");
+}
+
 int main(int argc,char **argv)
 {
     REQUIRE(argc==3 || argc==5);
@@ -864,7 +908,7 @@ int main(int argc,char **argv)
     Image i={.bytes=width==12u?1440u*1024u:16u*1024u*1024u,.sector=512};
     i.p=calloc(1,i.bytes);REQUIRE(i.p);
     int rc=0;
-    if(argc==3){model_suite(&i,width);capacity_suite(&i,width);cycle_suite(&i,width);io_efficiency_suite(&i,width);multi_volume_suite(width,i.bytes);deleted_suite(&i,width,api);maintenance_suite(&i,width,api);boot_state_suite(&i,width);boundary_suite(width);options_suite(&i,width,api);dos1_suite(width);}
+    if(argc==3){model_suite(&i,width);capacity_suite(&i,width);cycle_suite(&i,width);io_efficiency_suite(&i,width);directory_cache_suite(&i,width);multi_volume_suite(width,i.bytes);deleted_suite(&i,width,api);maintenance_suite(&i,width,api);boot_state_suite(&i,width);boundary_suite(width);options_suite(&i,width,api);dos1_suite(width);}
     else if(!strcmp(argv[3],"orphan-graph"))orphan_graph_suite(&i,width,argv[4]);
     else if(!strcmp(argv[3],"namespace-audit"))rc=namespace_audit(&i,width,argv[4]);
     else {REQUIRE(!strcmp(argv[3],"native") || !strcmp(argv[3],"foreign"));exchange(&i,width,argv[3],argv[4]);}

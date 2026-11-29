@@ -192,6 +192,18 @@ typedef struct {
 #define FS_FATFS_WINDOW_ALIGNMENT 8
 #endif
 	BYTE    win[FF_MAX_SS] __attribute__((aligned(FS_FATFS_WINDOW_ALIGNMENT)));
+#if FF_USE_LFN
+    /* Native positive directory lookup cache. The FATFS object is saved
+     * with each Common V2 mount lease, so keys cannot cross volumes.
+     * Store logical slots, never a pointer into the mutable window. */
+    struct {
+        DWORD parent,offset,lfn_offset;
+        BYTE valid,key[12],alias[11];
+        WCHAR name[FF_MAX_LFN+1];
+    } ifs_names[8];
+    BYTE ifs_name_cursor;
+    DWORD ifs_free_parent,ifs_free_offset,ifs_free_slots;
+#endif
 } FATFS;
 
 

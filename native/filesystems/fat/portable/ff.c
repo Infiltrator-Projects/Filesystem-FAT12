@@ -1892,6 +1892,23 @@ static FRESULT dir_alloc (	/* FR_OK(0):succeeded, !=0:error */
 	FATFS *fs = dp->obj.fs;
 
 
+    /* A previous lookup may already have found enough adjacent deleted
+     * slots. Consume the hint once, verify each slot, then fall back to
+     * the ordinary complete scan if it is no longer usable. */
+    DWORD hint=fs->ifs_free_offset,slots=fs->ifs_free_slots;
+    fs->ifs_free_slots=0;
+    if(fs->ifs_free_parent==dp->obj.sclust && slots>=n_ent){
+        res=dir_sdi(dp,hint);
+        if(res==FR_OK){
+            for(n=0;n<n_ent;++n){
+                res=move_window(fs,dp->sect);if(res!=FR_OK)return res;
+                if(dp->dir[DIR_Name]!=DDEM && dp->dir[DIR_Name]!=0)break;
+                if(n+1u==n_ent)return FR_OK;
+                res=dir_next(dp,0);if(res!=FR_OK)break;
+            }
+        }
+        if(res!=FR_OK && res!=FR_NO_FILE && res!=FR_INT_ERR)return res;
+    }
 	res = dir_sdi(dp, 0);
 	if (res == FR_OK) {
 		n = 0;
@@ -2471,6 +2488,13 @@ static FRESULT dir_read (
 /* Directory handling - Find an object in the directory                  */
 /*-----------------------------------------------------------------------*/
 
+/* Namespace changes invalidate cached positive names before any edit.
+ * A free-slot hint is only a candidate, and is rechecked on the media. */
+static void ifs_names_invalidate(FATFS *fs)
+{
+    memset(fs->ifs_names,0,sizeof fs->ifs_names);
+    fs->ifs_name_cursor=0;
+}
 static FRESULT dir_find (	/* FR_OK(0):succeeded, !=0:error */
 	DIR* dp					/* Pointer to the directory object with the file name */
 )
@@ -2482,6 +2506,21 @@ static FRESULT dir_find (	/* FR_OK(0):succeeded, !=0:error */
 	BYTE attr, ord, sum;
 #endif
 
+    if(fs->wflag)ifs_names_invalidate(fs);
+    else for(unsigned k=0;k<8u;++k){
+        __typeof__(fs->ifs_names[0]) *c=&fs->ifs_names[k];
+        if(!c->valid || c->parent!=dp->obj.sclust || memcmp(c->key,dp->fn,12))continue;
+        unsigned j=0;while(j<=FF_MAX_LFN && c->name[j] && c->name[j]==fs->lfnbuf[j])++j;
+        if(j>FF_MAX_LFN || c->name[j]!=fs->lfnbuf[j])continue;
+        res=dir_sdi(dp,c->offset);if(res!=FR_OK)return res;
+        res=move_window(fs,dp->sect);if(res!=FR_OK)return res;
+        if(memcmp(c->alias,dp->dir,11) || dp->dir[0]==DDEM || !dp->dir[0] ||
+           (dp->dir[DIR_Attr]&AM_VOL)){c->valid=0;break;}
+        dp->obj.attr=dp->dir[DIR_Attr]&AM_MASK;
+        dp->blk_ofs=c->lfn_offset;return FR_OK;
+    }
+    DWORD free_start=0,free_count=0;
+    fs->ifs_free_parent=dp->obj.sclust;fs->ifs_free_slots=0;
 	res = dir_sdi(dp, 0);			/* Rewind directory object */
 	if (res != FR_OK) return res;
 #if FF_FS_EXFAT
@@ -2512,6 +2551,12 @@ static FRESULT dir_find (	/* FR_OK(0):succeeded, !=0:error */
 		res = move_window(fs, dp->sect);
 		if (res != FR_OK) break;
 		et = dp->dir[DIR_Name];		/* Entry type */
+        if(!et || et==DDEM){
+            if(!free_count)free_start=dp->dptr;
+            if(++free_count>fs->ifs_free_slots){
+                fs->ifs_free_slots=free_count;fs->ifs_free_offset=free_start;
+            }
+        }else free_count=0;
 		if (et == 0) { res = FR_NO_FILE; break; }	/* Reached end of directory table */
 #if FF_USE_LFN		/* LFN configuration */
 		dp->obj.attr = attr = dp->dir[DIR_Attr] & AM_MASK;
@@ -2542,6 +2587,14 @@ static FRESULT dir_find (	/* FR_OK(0):succeeded, !=0:error */
 		res = dir_next(dp, 0);	/* Next entry */
 	} while (res == FR_OK);
 
+    if(res==FR_OK){
+        __typeof__(fs->ifs_names[0]) *c=&fs->ifs_names[fs->ifs_name_cursor++%8u];
+        c->valid=1;c->parent=dp->obj.sclust;c->offset=dp->dptr;c->lfn_offset=dp->blk_ofs;
+        memcpy(c->key,dp->fn,12);memcpy(c->alias,dp->dir,11);
+        unsigned j=0;while(j<FF_MAX_LFN && fs->lfnbuf[j]){c->name[j]=fs->lfnbuf[j];++j;}
+        c->name[j]=0;
+    }
+
 	return res;
 }
 
@@ -2559,6 +2612,7 @@ static FRESULT dir_register (	/* FR_OK:succeeded, FR_DENIED:no free entry or too
 {
 	FRESULT res;
 	FATFS *fs = dp->obj.fs;
+    ifs_names_invalidate(fs);
 #if FF_USE_LFN		/* LFN configuration */
 	UINT n, len, n_ent;
 	BYTE sn[12];
@@ -2672,6 +2726,7 @@ static FRESULT dir_remove (	/* FR_OK:Succeeded, FR_DISK_ERR:A disk error */
 {
 	FRESULT res;
 	FATFS *fs = dp->obj.fs;
+    ifs_names_invalidate(fs);fs->ifs_free_slots=0;
 #if FF_USE_LFN		/* LFN configuration */
 	DWORD last = dp->dptr;
 
@@ -3852,6 +3907,7 @@ FRESULT f_mount (
 	}
 
 	if (fs) {					/* Register new filesystem object */
+        ifs_names_invalidate(fs);fs->ifs_free_slots=0;
 		fs->pdrv = LD2PD(vol);	/* Volume hosting physical drive */
 #if FF_FS_REENTRANT				/* Create a volume mutex */
 		fs->ldrv = (BYTE)vol;	/* Owner volume ID */
