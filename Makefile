@@ -19,3 +19,16 @@ interoperability: check
 # Separate differential corruption gate; never reports missed damage as success.
 namespace-audit: check
 	$(PYTHON) tests/oracle.py build/$(MODULE) $(WIDTH) build/fat$(WIDTH)-qualification corruption
+
+.PHONY: qualify-new stress-new concurrent-new exchange-new
+build/qualify_fat: tests/qualify_fat.c
+	mkdir -p build
+	$(CC) -std=c11 -Wall -Wextra -Werror -O2 -I src/infiltratr-common/include -o $@ $< -ldl -pthread
+qualify-new: all build/qualify_fat
+	build/qualify_fat ./build/$(MODULE) $(WIDTH) --check
+stress-new: build/qualify_fat
+	build/qualify_fat ./build/$(MODULE) $(WIDTH) --stress
+concurrent-new: build/qualify_fat
+	build/qualify_fat ./build/$(MODULE) $(WIDTH) --concurrent
+exchange-new: build/qualify_fat
+	sh tests/exchange-new.sh $(WIDTH) build/qualify_fat build/$(MODULE)
