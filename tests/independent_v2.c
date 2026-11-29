@@ -6,6 +6,7 @@
 #define _POSIX_C_SOURCE 200809L
 #include "infiltratr/filesystem_module_v2.h"
 #include "infiltratr/filesystem_media_v2.h"
+#include "infiltratr/filesystem_deleted_v2.h"
 #include <dlfcn.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -685,6 +686,41 @@ static void multi_volume_suite(unsigned width,size_t bytes)
     puts("INDEPENDENT SIMULTANEOUS VOLUME ISOLATION PASS");
 }
 
+
+/* Independently validate the explicit undelete contract, not merely the
+ * existence of a callback. The data and FAT ownership must agree after
+ * recovery and a conflicting live allocation must never be overwritten. */
+static void deleted_suite(Image *i,unsigned width,const IfsFsModuleApiV2 *api)
+{
+    const IfsFsDeletedRecoveryOpsV2 *du=ifs_fs_deleted_recovery_v2(api);REQUIRE(du);
+    IfsFsHostRuntimeV2 h=host(i);void *v=NULL;
+    IfsFsVolumeInfoV2 info={.structure_bytes=sizeof info};
+    OK(vol->format(&h,width,NULL,0));OK(fs->mount(&h,&v,&info));
+    OK(fs->create(v,"/SUB",IFS_FS_ENTRY_DIRECTORY));
+    OK(fs->create(v,"/SUB/LOST.BIN",IFS_FS_ENTRY_FILE));
+    unsigned char data[CAP];unsigned size=info.block_bytes*2u+7u;REQUIRE(size<=CAP);
+    for(unsigned j=0;j<size;++j)data[j]=(unsigned char)(j*31u+17u);
+    OK(fs->write(v,"/SUB/LOST.BIN",0,data,size));OK(fs->remove(v,"/SUB/LOST.BIN"));
+    IfsFsDeletedEntryV2 e={.structure_bytes=sizeof e};OK(du->next(v,"/SUB",0,&e));
+    REQUIRE(e.size_bytes==size && (e.flags&IFS_FS_DELETED_CONTIGUOUS_POSSIBLE));
+    uint64_t restored=99;unsigned writes=i->writes;
+    REQUIRE(du->restore(v,"/SUB",e.cookie,e.fingerprint,"NEW.BIN",0,&restored)==IFS_FS_INVALID && !restored);
+    REQUIRE(du->restore(v,"/SUB",e.cookie,e.fingerprint^1u,"NEW.BIN",IFS_FS_DELETED_ASSUME_CONTIGUOUS,&restored)==IFS_FS_NOT_FOUND && !restored);
+    REQUIRE(i->writes==writes);
+    OK(du->restore(v,"/SUB",e.cookie,e.fingerprint,"NEW.BIN",IFS_FS_DELETED_ASSUME_CONTIGUOUS,&restored));
+    REQUIRE(restored==size);unsigned char actual[CAP];OK(fs->read(v,"/SUB/NEW.BIN",0,actual,size));
+    REQUIRE(!memcmp(actual,data,size));check_allocation(i,v,width);
+    REQUIRE(du->next(v,"/SUB",0,&e)==IFS_FS_END);
+    OK(fs->unmount(v));OK(fs->mount(&h,&v,&info));
+    OK(fs->read(v,"/SUB/NEW.BIN",0,actual,size));REQUIRE(!memcmp(actual,data,size));
+    OK(fs->create(v,"/EMPTY.TXT",IFS_FS_ENTRY_FILE));OK(fs->remove(v,"/EMPTY.TXT"));
+    OK(du->next(v,"/",0,&e));REQUIRE(!e.size_bytes && (e.flags&IFS_FS_DELETED_CONTIGUOUS_POSSIBLE));
+    OK(du->restore(v,"/",e.cookie,e.fingerprint,"EMPTY2.TXT",IFS_FS_DELETED_ASSUME_CONTIGUOUS,&restored));REQUIRE(!restored);
+    uint64_t errors=99;OK(vol->check(v,0,&errors));REQUIRE(!errors);
+    OK(fs->unmount(v));
+    puts("INDEPENDENT DELETED FILE RECOVERY PASS");
+}
+
 int main(int argc,char **argv)
 {
     REQUIRE(argc==3 || argc==5);
@@ -700,7 +736,7 @@ int main(int argc,char **argv)
     Image i={.bytes=width==12u?1440u*1024u:16u*1024u*1024u,.sector=512};
     i.p=calloc(1,i.bytes);REQUIRE(i.p);
     int rc=0;
-    if(argc==3){model_suite(&i,width);multi_volume_suite(width,i.bytes);maintenance_suite(&i,width,api);boot_state_suite(&i,width);boundary_suite(width);options_suite(&i,width,api);dos1_suite(width);}
+    if(argc==3){model_suite(&i,width);multi_volume_suite(width,i.bytes);deleted_suite(&i,width,api);maintenance_suite(&i,width,api);boot_state_suite(&i,width);boundary_suite(width);options_suite(&i,width,api);dos1_suite(width);}
     else if(!strcmp(argv[3],"namespace-audit"))rc=namespace_audit(&i,width,argv[4]);
     else {REQUIRE(!strcmp(argv[3],"native") || !strcmp(argv[3],"foreign"));exchange(&i,width,argv[3],argv[4]);}
     free(i.p);REQUIRE(!dlclose(lib));return rc;
