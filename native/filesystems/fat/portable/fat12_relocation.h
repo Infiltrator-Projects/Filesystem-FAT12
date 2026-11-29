@@ -69,9 +69,8 @@ static int fr_geometry(const IfsFsHostRuntimeV2 *h,IfsClassicFatVolume *g)
        !g->fat_copies || g->fat_copies>4u ||
        h->logical_sector_bytes!=g->bytes_per_sector)
         return IFS_FS_UNSUPPORTED;
-    const uint32_t bytes=(uint32_t)g->sectors_per_fat*g->bytes_per_sector;
-    const uint32_t last=g->cluster_count+1u;
-    if(bytes>65536u || last+last/2u+2u>bytes)return IFS_FS_CORRUPT;
+    const uint32_t bytes=fj_live_span(g,g->cluster_count+2u);
+    if(!bytes || bytes>fj_table_span(g))return IFS_FS_CORRUPT;
     return IFS_FS_OK;
 }
 static uint64_t fr_offset(const IfsClassicFatVolume *g,uint32_t cluster)
@@ -189,7 +188,7 @@ static int fr_plan(void *context,const char *path,uint32_t policy,void **out)
         if(fj_u32(header+12))return IFS_FS_CORRUPT;
     }
     const uint32_t sector=g.bytes_per_sector,unit=g.cluster_bytes;
-    const uint32_t fat_bytes=(uint32_t)g.sectors_per_fat*sector;
+    const uint32_t fat_bytes=fj_live_span(&g,g.cluster_count+2u);
     const uint32_t limit=g.cluster_count+2u;
     FatRelocPlan *p=h->allocate(h->context,sizeof(*p));
     uint8_t *fat=h->allocate(h->context,fat_bytes);
@@ -272,7 +271,7 @@ static int fr_move(FatRelocPlan *p,uint32_t slot,uint32_t dest,
     const IfsFsHostRuntimeV2 *h=&common_session.host;
     const IfsClassicFatVolume *g=&p->geometry;
     const uint32_t sector=g->bytes_per_sector,unit=g->cluster_bytes;
-    const uint32_t fat_bytes=(uint32_t)g->sectors_per_fat*sector;
+    const uint32_t fat_bytes=fj_live_span(g,g->cluster_count+2u);
     if(slot>=p->slot_count || dest<2u || dest>=g->cluster_count+2u ||
        p->owner[dest] || fr_entry(fat,dest))
         return IFS_FS_CORRUPT;
@@ -310,7 +309,7 @@ static int fr_move(FatRelocPlan *p,uint32_t slot,uint32_t dest,
     fr_set(after,src,0u);
     FjPatch patches[FJ_MAX_PATCH];uint32_t count=0u;
     const uint32_t base=(uint32_t)(g->fat_offset/sector);
-    for(uint32_t n=0u;n<g->sectors_per_fat;++n){
+    for(uint32_t n=0u;n<fat_bytes/sector;++n){
         uint8_t *block=after+(size_t)n*sector;
         if(!memcmp(fat+(size_t)n*sector,block,sector))continue;
         if(count+g->fat_copies>FJ_MAX_PATCH-1u)return IFS_FS_CORRUPT;
@@ -333,14 +332,14 @@ static int fr_move(FatRelocPlan *p,uint32_t slot,uint32_t dest,
 static int fr_foreign_fat(const IfsFsHostRuntimeV2 *h,const IfsClassicFatVolume *g,
                           uint8_t *fat,const uint8_t *after)
 {
-    uint32_t sector=g->bytes_per_sector,width=g->sectors_per_fat;
+    uint32_t sector=g->bytes_per_sector,width=fj_live_span(g,g->cluster_count+2u)/g->bytes_per_sector;
     uint32_t base=(uint32_t)(g->fat_offset/sector);
     uint8_t block[4096],verify[4096];
     for(uint32_t copy=g->fat_copies;copy>0u;--copy){
         for(uint32_t n=0u;n<width;++n){
             const uint8_t *old=fat+(size_t)n*sector,*now=after+(size_t)n*sector;
             if(!memcmp(old,now,sector))continue;
-            uint32_t target=base+(copy-1u)*width+n;
+            uint32_t target=base+(copy-1u)*g->sectors_per_fat+n;
             int rc=fj_read(h,g,target,block);if(rc!=IFS_FS_OK)return rc;
             for(uint32_t k=0u;k<sector;++k){
                 uint8_t mask=(uint8_t)(old[k]^now[k]);
@@ -368,7 +367,7 @@ static int fr_foreign_file(FatRelocPlan *p,FatRelocFile *f,uint8_t *fat,
     const IfsFsHostRuntimeV2 *h=&common_session.host;
     const IfsClassicFatVolume *g=&p->geometry;
     uint32_t unit=g->cluster_bytes,sector=g->bytes_per_sector;
-    size_t bytes=(size_t)g->sectors_per_fat*sector;
+    size_t bytes=(size_t)fj_live_span(g,g->cluster_count+2u);
     if(p->slots[f->first].cluster==f->target)return IFS_FS_OK;
     uint8_t dir[4096],verify[4096];
     int rc=fj_read(h,g,f->directory_sector,dir);if(rc!=IFS_FS_OK)return rc;
@@ -421,7 +420,7 @@ static int fr_execute(void *context,void *token,uint64_t *moved)
     if(!fj_media_writable(h,g))return IFS_FS_ACCESS;
     if(p->executed)return IFS_FS_BUSY;
     const uint32_t unit=g->cluster_bytes;
-    const uint32_t fat_bytes=(uint32_t)g->sectors_per_fat*g->bytes_per_sector;
+    const uint32_t fat_bytes=fj_live_span(g,g->cluster_count+2u);
     uint8_t *fat=h->allocate(h->context,fat_bytes),*after=h->allocate(h->context,fat_bytes);
     uint8_t *data=h->allocate(h->context,unit),*copy=h->allocate(h->context,unit);
     int rc=IFS_FS_NO_MEMORY;
@@ -489,10 +488,10 @@ static int fr_verify(void *context,void *token)
     uint64_t errors=0u;
     int rc=common_v2_check(context,0u,&errors);if(rc!=IFS_FS_OK)return rc;
     if(errors)return IFS_FS_CORRUPT;
-    uint8_t *fat=h->allocate(h->context,(size_t)g->sectors_per_fat*g->bytes_per_sector);
+    uint8_t *fat=h->allocate(h->context,(size_t)fj_live_span(g,g->cluster_count+2u));
     uint8_t *data=h->allocate(h->context,g->cluster_bytes);
     if(!fat || !data){rc=IFS_FS_NO_MEMORY;goto done;}
-    rc=ifs_fs_host_read_bytes_v2(h,g->fat_offset,fat,(uint32_t)g->sectors_per_fat*g->bytes_per_sector);
+    rc=ifs_fs_host_read_bytes_v2(h,g->fat_offset,fat,fj_live_span(g,g->cluster_count+2u));
     if(rc!=IFS_FS_OK)goto done;
     uint32_t free_count=0u;
     for(uint32_t c=2u;c<g->cluster_count+2u;++c)
@@ -545,7 +544,7 @@ static int fr_recover_foreign(void *context,const IfsClassicFatVolume *g,uint64_
     const IfsFsHostRuntimeV2 *h=&common_session.host;
     if(!fj_media_writable(h,g))return IFS_FS_ACCESS;
     const uint32_t limit=g->cluster_count+2u,sector=g->bytes_per_sector;
-    const uint32_t bytes=(uint32_t)g->sectors_per_fat*sector;
+    const uint32_t bytes=fj_live_span(g,g->cluster_count+2u);
     FatRelocPlan *p=h->allocate(h->context,sizeof(*p));
     uint8_t *fat=h->allocate(h->context,bytes),*mirror=h->allocate(h->context,bytes);
     uint8_t *data=h->allocate(h->context,g->cluster_bytes);
@@ -559,7 +558,7 @@ static int fr_recover_foreign(void *context,const IfsClassicFatVolume *g,uint64_
     rc=ifs_fs_host_read_bytes_v2(h,g->fat_offset,fat,bytes);
     if(rc!=IFS_FS_OK)goto done;
     for(uint32_t k=1u;k<g->fat_copies;++k){
-        rc=ifs_fs_host_read_bytes_v2(h,g->fat_offset+(uint64_t)k*bytes,mirror,bytes);
+        rc=ifs_fs_host_read_bytes_v2(h,g->fat_offset+(uint64_t)k*fj_table_span(g),mirror,bytes);
         if(rc!=IFS_FS_OK)goto done;
         for(uint32_t n=0u;n<limit;++n)
             if(fr_entry(fat,n)!=fr_entry(mirror,n)){rc=IFS_FS_CORRUPT;goto done;}

@@ -141,7 +141,7 @@ static int fr_repair_chains(void *context,uint64_t *repaired)
     IfsClassicFatVolume g;
     int rc=fr_geometry(h,&g);if(rc!=IFS_FS_OK)return rc;
     if(!fj_media_writable(h,&g))return IFS_FS_ACCESS;
-    uint32_t bytes=(uint32_t)g.sectors_per_fat*g.bytes_per_sector;
+    uint32_t bytes=fj_live_span(&g,g.cluster_count+2u);
     uint32_t limit=g.cluster_count+2u;
     uint8_t *fat=h->allocate(h->context,bytes),*after=h->allocate(h->context,bytes);
     uint32_t *owners=h->allocate(h->context,(size_t)limit*sizeof(*owners));
@@ -158,7 +158,7 @@ static int fr_repair_chains(void *context,uint64_t *repaired)
     memset(clones,0,(size_t)limit*sizeof(*clones));
     rc=ifs_fs_host_read_bytes_v2(h,g.fat_offset,fat,bytes);if(rc!=IFS_FS_OK)goto done;
     for(uint32_t copy=1u;copy<g.fat_copies;++copy){
-        rc=ifs_fs_host_read_bytes_v2(h,g.fat_offset+(uint64_t)copy*bytes,after,bytes);
+        rc=ifs_fs_host_read_bytes_v2(h,g.fat_offset+(uint64_t)copy*fj_table_span(&g),after,bytes);
         if(rc!=IFS_FS_OK)goto done;
         for(uint32_t c=0u;c<limit;++c)
             if(fr_entry(fat,c)!=fr_entry(after,c)){rc=IFS_FS_CORRUPT;goto done;}
@@ -333,7 +333,7 @@ static int fr_retire(const IfsFsMediaTargetV2 *target,uint64_t at,uint64_t lengt
     if(rc!=IFS_FS_OK)return rc;
     if(closed!=IFS_FS_OK)return closed;
     if(errors)return IFS_FS_CORRUPT;
-    uint32_t bytes=(uint32_t)g.sectors_per_fat*g.bytes_per_sector;
+    uint32_t bytes=fj_live_span(&g,g.cluster_count+2u);
     uint8_t *fat=h->allocate(h->context,bytes),*after=h->allocate(h->context,bytes);
     rc=IFS_FS_NO_MEMORY;
     if(!fat || !after)goto done;

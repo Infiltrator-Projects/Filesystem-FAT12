@@ -45,6 +45,21 @@ static uint32_t fj_crc(const uint8_t *p,uint32_t n)
     }
     return ~crc;
 }
+/* Only live allocation entries are needed by native maintenance.
+ * Keep the physical copy stride independent of the bounded working set. */
+static uint32_t fj_table_span(const IfsClassicFatVolume *g)
+{return (uint32_t)g->sectors_per_fat*g->bytes_per_sector;}
+static uint32_t fj_live_span(const IfsClassicFatVolume *g,uint32_t limit)
+{
+    uint32_t sector=g->bytes_per_sector;
+    if(limit<3u || !sector)return 0u;
+#if IFS_FATFS_ONLY == 12
+    uint32_t last=limit-1u,used=last+last/2u+2u;
+#else
+    uint32_t used=limit*2u;
+#endif
+    return ((used+sector-1u)/sector)*sector;
+}
 static int fj_read(const IfsFsHostRuntimeV2 *h,const IfsClassicFatVolume *g,
                    uint32_t sector,void *data)
 {
@@ -240,9 +255,8 @@ static int fj_validate_directory_patch(const IfsFsHostRuntimeV2 *h,
     if(patch->sector<g->data_offset/sector)return IFS_FS_OK;
     /* Read the current primary table. The directory links were pinned by
      * the plan, so a partially checkpointed file move cannot change them. */
-    uint32_t bytes=(uint32_t)g->sectors_per_fat*sector;
-    uint32_t last=g->cluster_count+1u;
-    if(bytes>65536u || last+last/2u+2u>bytes)return IFS_FS_CORRUPT;
+    uint32_t bytes=fj_live_span(g,g->cluster_count+2u);
+    if(!bytes || bytes>fj_table_span(g))return IFS_FS_CORRUPT;
     uint8_t *fat=h->allocate(h->context,bytes);
     if(!fat)return IFS_FS_NO_MEMORY;
     rc=ifs_fs_host_read_bytes_v2(h,g->fat_offset,fat,bytes);
@@ -273,6 +287,7 @@ static int fj_targets(const IfsFsHostRuntimeV2 *h,const IfsClassicFatVolume *g,
         }
         ++fats;
         const uint32_t relative=(n-fat)%width;
+        if(relative>=fj_live_span(g,g->cluster_count+2u)/sector)return IFS_FS_CORRUPT;
         for(uint32_t copy=0u;copy<g->fat_copies;++copy){
             const uint32_t twin=fat+copy*width+relative;
             int found=0;

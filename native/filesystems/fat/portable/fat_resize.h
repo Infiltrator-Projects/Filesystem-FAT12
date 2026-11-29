@@ -24,14 +24,14 @@ static int fr_resize(void *context,uint64_t bytes,uint32_t flags)
 #else
     if(clusters<4087u || clusters>=65525u)return IFS_FS_UNSUPPORTED;
 #endif
-    const uint32_t table_bytes=(uint32_t)g.sectors_per_fat*sector;
     const uint32_t old_limit=g.cluster_count+2u,new_limit=(uint32_t)clusters+2u;
+    const uint32_t table_bytes=fj_live_span(&g,old_limit>new_limit?old_limit:new_limit);
 #if IFS_FATFS_ONLY == 12
     uint64_t required=(uint64_t)(new_limit-1u)+(new_limit-1u)/2u+2u;
 #else
     uint64_t required=(uint64_t)new_limit*2u;
 #endif
-    if(required>table_bytes)return IFS_FS_NO_SPACE;
+    if(required>fj_table_span(&g) || table_bytes>fj_table_span(&g))return IFS_FS_NO_SPACE;
     /* A clean, fully accounted volume is mandatory before changing its
      * allocation domain. No allocated or retired cluster may be hidden. */
     uint64_t errors=0;
@@ -77,7 +77,7 @@ static int fr_resize(void *context,uint64_t bytes,uint32_t flags)
      * FAT padding is not live metadata and may differ between copies. */
     if(new_limit>old_limit){
         for(uint32_t copy=0;copy<g.fat_copies;++copy){
-            uint64_t base=g.fat_offset+(uint64_t)copy*table_bytes;
+            uint64_t base=g.fat_offset+(uint64_t)copy*fj_table_span(&g);
             rc=ifs_fs_host_read_bytes_v2(h,base,fat,table_bytes);if(rc!=IFS_FS_OK)goto fault;
             memcpy(after,fat,table_bytes);
             for(uint32_t c=old_limit;c<new_limit;++c)fr_set(after,c,0);

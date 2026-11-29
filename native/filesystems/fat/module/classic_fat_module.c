@@ -344,10 +344,9 @@ int ifs_classic_fat_repair_mirrors(
     if(!volume->fat_copies) return -1;
     if(selected_copy>volume->fat_copies)return 1;
     fat_bytes=(uint64_t)volume->sectors_per_fat*volume->bytes_per_sector;
-    /* The FAT12 allocation domain is at most 4,084 data clusters.
-     * Reject abusive FAT padding instead of scanning an unbounded target. */
-    if(fat_bytes>16u*1024u*1024u ||
-       volume->fat_offset+(uint64_t)volume->fat_copies*fat_bytes >
+    /* Only live allocation entries are scanned; reserved padding does not
+     * increase the working set or the amount of repair I/O. */
+    if(volume->fat_offset+(uint64_t)volume->fat_copies*fat_bytes >
            volume->root_offset)
         return -1;
     /* Repair only live entries. Unused FAT padding and the high nibble

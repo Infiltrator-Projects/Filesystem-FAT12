@@ -21,14 +21,14 @@ static int du_prepare(DeletedScan *d)
 {
     d->h=&common_session.host;
     int rc=fr_geometry(d->h,&d->g);if(rc!=IFS_FS_OK)return rc;
-    d->bytes=d->g.sectors_per_fat*d->g.bytes_per_sector;
+    d->bytes=fj_live_span(&d->g,d->g.cluster_count+2u);
     d->fat=d->h->allocate(d->h->context,d->bytes);
     d->other=d->h->allocate(d->h->context,d->bytes);
     if(!d->fat || !d->other)return IFS_FS_NO_MEMORY;
     rc=ifs_fs_host_read_bytes_v2(d->h,d->g.fat_offset,d->fat,d->bytes);
     if(rc!=IFS_FS_OK)return rc;
     for(unsigned k=1;k<d->g.fat_copies;++k){
-        rc=ifs_fs_host_read_bytes_v2(d->h,d->g.fat_offset+(uint64_t)k*d->bytes,d->other,d->bytes);
+        rc=ifs_fs_host_read_bytes_v2(d->h,d->g.fat_offset+(uint64_t)k*fj_table_span(&d->g),d->other,d->bytes);
         if(rc!=IFS_FS_OK)return rc;
         for(unsigned c=2;c<d->g.cluster_count+2u;++c)
             if(fr_entry(d->fat,c)!=fr_entry(d->other,c))return IFS_FS_CORRUPT;

@@ -683,8 +683,11 @@ static int format_volume(const IfsFatfsIo *io,uint32_t cluster_bytes,const char 
     }
     /* Invalidate any old commit records before publishing a new BPB. A
      * failed reformat must never replay transactions from the old volume. */
+    if(h->cancelled && h->cancelled(h->context)){result=IFS_FS_BUSY;goto done;}
+    /* After preflight, invalidate the old BPB before replacing its FAT. */
     memset(work,0,device.sector_bytes);
-    if(disk_write(0,work,1u,1u)!=RES_OK ||
+    if(disk_write(0,work,0u,1u)!=RES_OK ||
+       disk_write(0,work,1u,1u)!=RES_OK ||
        disk_write(0,work,2u,1u)!=RES_OK ||
        disk_ioctl(0,CTRL_SYNC,NULL)!=RES_OK)goto done;
     if(bad){format_boot_target=boot_image;format_boot_captured=0;}
