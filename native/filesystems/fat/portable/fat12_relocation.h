@@ -197,7 +197,10 @@ static int fr_plan(void *context,const char *path,uint32_t policy,void **out)
     uint8_t *data=h->allocate(h->context,unit);
     if(!p || !fat || !data){rc=IFS_FS_NO_MEMORY;goto done;}
     memset(p,0,sizeof(*p));p->geometry=g;p->identity=identity;p->policy=policy;
-    p->journal=common_session.journal_present;
+    /* A clean native journal can remain unused on a 512e lease. Use
+     * the ordinary ordered relocation protocol rather than pretend that
+     * its two 512-byte commit records are independently atomic. */
+    p->journal=common_session.journal_present && fj_writable(h,&g);
     rc=ifs_fs_host_read_bytes_v2(h,g.fat_offset,fat,fat_bytes);
     if(rc!=IFS_FS_OK)goto done;
     p->fat_digest=fr_hash(fat,fat_bytes);
@@ -311,9 +314,9 @@ static int fr_move(FatRelocPlan *p,uint32_t slot,uint32_t dest,
     for(uint32_t n=0u;n<g->sectors_per_fat;++n){
         uint8_t *block=after+(size_t)n*sector;
         if(!memcmp(fat+(size_t)n*sector,block,sector))continue;
-        if(count+2u>FJ_MAX_PATCH-1u)return IFS_FS_CORRUPT;
-        patches[count++]=(FjPatch){base+n,block};
-        patches[count++]=(FjPatch){base+g->sectors_per_fat+n,block};
+        if(count+g->fat_copies>FJ_MAX_PATCH-1u)return IFS_FS_CORRUPT;
+        for(uint32_t copy=0u;copy<g->fat_copies;++copy)
+            patches[count++]=(FjPatch){base+copy*g->sectors_per_fat+n,block};
     }
     if(!logical)patches[count++]=(FjPatch){f->directory_sector,dir};
     rc=fj_commit(h,g,p->identity,patches,count);
@@ -416,7 +419,7 @@ static int fr_execute(void *context,void *token,uint64_t *moved)
     if(!p)return IFS_FS_INVALID;
     const IfsFsHostRuntimeV2 *h=&common_session.host;
     const IfsClassicFatVolume *g=&p->geometry;
-    if(!fj_writable(h,g))return IFS_FS_ACCESS;
+    if(!fj_media_writable(h,g))return IFS_FS_ACCESS;
     if(p->executed)return IFS_FS_BUSY;
     const uint32_t unit=g->cluster_bytes;
     const uint32_t fat_bytes=(uint32_t)g->sectors_per_fat*g->bytes_per_sector;
@@ -541,7 +544,7 @@ static int fr_lost_candidate(const FatRelocPlan *p,const uint8_t *fat,uint32_t c
 static int fr_recover_foreign(void *context,const IfsClassicFatVolume *g,uint64_t *repaired)
 {
     const IfsFsHostRuntimeV2 *h=&common_session.host;
-    if(!fj_writable(h,g))return IFS_FS_ACCESS;
+    if(!fj_media_writable(h,g))return IFS_FS_ACCESS;
     const uint32_t limit=g->cluster_count+2u,sector=g->bytes_per_sector;
     const uint32_t bytes=(uint32_t)g->sectors_per_fat*sector;
     FatRelocPlan *p=h->allocate(h->context,sizeof(*p));

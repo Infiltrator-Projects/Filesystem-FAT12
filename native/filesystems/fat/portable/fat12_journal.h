@@ -61,11 +61,18 @@ static int fj_write(const IfsFsHostRuntimeV2 *h,const IfsClassicFatVolume *g,
 }
 static int fj_flush(const IfsFsHostRuntimeV2 *h)
 {return h->flush(h->context)?IFS_FS_IO_ERROR:IFS_FS_OK;}
-static int fj_writable(const IfsFsHostRuntimeV2 *h,const IfsClassicFatVolume *g)
+/* Ordered conventional maintenance needs an exclusive durable logical
+ * block transport, not physical-sector atomicity. The redo journal uses
+ * the stricter contract below because its two headers must not share a
+ * physical failure domain. */
+static int fj_media_writable(const IfsFsHostRuntimeV2 *h,const IfsClassicFatVolume *g)
 {
     return ifs_fs_host_v2_valid(h) && !(h->capabilities&IFS_FS_HOST_READ_ONLY) &&
-           h->logical_sector_bytes==g->bytes_per_sector &&
-           h->physical_sector_bytes==g->bytes_per_sector;
+           h->logical_sector_bytes==g->bytes_per_sector;
+}
+static int fj_writable(const IfsFsHostRuntimeV2 *h,const IfsClassicFatVolume *g)
+{
+    return fj_media_writable(h,g) && h->physical_sector_bytes==g->bytes_per_sector;
 }
 /* Bind headers to the BPB's stable allocation geometry and volume serial.
  * Root directory labels and ordinary file edits do not alter this identity. */
@@ -132,8 +139,8 @@ static int fj_select(const IfsFsHostRuntimeV2 *h,const IfsClassicFatVolume *g,
  * so their links remain invariant even during interrupted checkpoints.
  * Use a bounded queue and reject repeated/invalid directory links. */
 typedef int (*FjDirVisit)(void *,const uint8_t *,uint32_t,uint32_t);
-static int fj_walk_directories(const IfsFsHostRuntimeV2 *h,const IfsClassicFatVolume *g,
-                               const uint8_t *fat,FjDirVisit visit,void *context)
+static int fj_walk_directories_mode(const IfsFsHostRuntimeV2 *h,const IfsClassicFatVolume *g,
+                               const uint8_t *fat,FjDirVisit visit,void *context,int repair)
 {
     const uint32_t limit=g->cluster_count+2u,sector=g->bytes_per_sector;
     const uint32_t unit=g->cluster_bytes,per=unit/sector;
@@ -173,7 +180,7 @@ static int fj_walk_directories(const IfsFsHostRuntimeV2 *h,const IfsClassicFatVo
                     if(e[11]&0x10u){
                         if(e[0]=='.' && (e[1]==' ' || (e[1]=='.' && e[2]==' ')))continue;
                         uint32_t child=fj_u16(e+26);
-                        if(fj_u16(e+20) || child<2u || child>=limit ||
+                        if((!repair && fj_u16(e+20)) || child<2u || child>=limit ||
                            count>=limit){
                             rc=IFS_FS_CORRUPT;goto done;
                         }
@@ -200,6 +207,9 @@ done:
     if(queue)h->release(h->context,queue);
     return rc;
 }
+static int fj_walk_directories(const IfsFsHostRuntimeV2 *h,const IfsClassicFatVolume *g,
+                               const uint8_t *fat,FjDirVisit visit,void *context)
+{return fj_walk_directories_mode(h,g,fat,visit,context,0);}
 /* A directory post-image must modify only one regular file's starting
  * cluster (or already equal its checkpointed sector). Never allow the
  * journal to write arbitrary payload sectors. */
@@ -251,7 +261,7 @@ static int fj_targets(const IfsFsHostRuntimeV2 *h,const IfsClassicFatVolume *g,
     const uint32_t root=(uint32_t)(g->root_offset/sector);
     uint32_t fats=0u,dirs=0u;
     if(!count || count>FJ_MAX_PATCH || FJ_RECORD+8u*count>sector ||
-       root!=fat+2u*width)return IFS_FS_CORRUPT;
+       !g->fat_copies || g->fat_copies>4u || root!=fat+(uint32_t)g->fat_copies*width)return IFS_FS_CORRUPT;
     for(uint32_t i=0u;i<count;++i){
         const uint32_t n=p[i].sector;
         if(!p[i].data || n<fat || n>=g->total_sectors)return IFS_FS_CORRUPT;
@@ -262,11 +272,14 @@ static int fj_targets(const IfsFsHostRuntimeV2 *h,const IfsClassicFatVolume *g,
             continue;
         }
         ++fats;
-        const uint32_t twin=n<fat+width?n+width:n-width;
-        int found=0;
-        for(uint32_t j=0u;j<count;++j)
-            if(p[j].sector==twin && !memcmp(p[i].data,p[j].data,sector))found=1;
-        if(!found)return IFS_FS_CORRUPT;
+        const uint32_t relative=(n-fat)%width;
+        for(uint32_t copy=0u;copy<g->fat_copies;++copy){
+            const uint32_t twin=fat+copy*width+relative;
+            int found=0;
+            for(uint32_t j=0u;j<count;++j)
+                if(p[j].sector==twin && !memcmp(p[i].data,p[j].data,sector))found=1;
+            if(!found)return IFS_FS_CORRUPT;
+        }
     }
     return fats?IFS_FS_OK:IFS_FS_CORRUPT;
 }
