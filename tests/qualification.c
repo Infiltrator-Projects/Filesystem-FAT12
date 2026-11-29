@@ -254,6 +254,55 @@ static void multivolume(void){
     OK(handles->close(va,f));OK(handles->close(vb,g));OK(core->unmount(va));OK(core->unmount(vb));
     free(a.data);free(b.data);
 }
+
+static int discard_disk(void *ctx,uint64_t at,uint64_t length){
+    Disk *d=ctx;REQUIRE(length && at%d->sector==0 && length%d->sector==0 && at<=d->size && length<=d->size-at);
+    memset(d->data+at,0,(size_t)length);d->writes++;return 0;
+}
+static void maintenance(void){
+    for(unsigned policy=0;policy<=10;policy+=10){
+        Disk d=disk(width==12?1474560u:16777216u,512);IfsFsHostRuntimeV2 h=host(&d,0);
+        h.capabilities|=IFS_FS_HOST_DISCARD;h.discard=discard_disk;
+        OK(vol->format(&h,width,"MAINT",0));Geometry g=geometry(&d);
+        void *v=mount_disk(&h);uint8_t *target=malloc(g.cluster*3u),*blocker=malloc(g.cluster);
+        REQUIRE(target && blocker);pattern(target,g.cluster*3u,3);pattern(blocker,g.cluster,9);
+        OK(core->create(v,"/TARGET.BIN",IFS_FS_ENTRY_FILE));
+        OK(core->write(v,"/TARGET.BIN",0,target,g.cluster));
+        OK(core->create(v,"/BLOCK.BIN",IFS_FS_ENTRY_FILE));
+        OK(core->write(v,"/BLOCK.BIN",0,blocker,g.cluster));
+        OK(core->write(v,"/TARGET.BIN",g.cluster,target+g.cluster,g.cluster*2u));
+        OK(vol->sync(v));IfsFsExtentV2 e[8];uint32_t n=0;
+        OK(defrag->map(v,"/TARGET.BIN",0,e,8,&n));REQUIRE(n>=2);
+        uint64_t errors=1;OK(vol->scrub(v,0,&errors));REQUIRE(!errors);
+        uint64_t at=e[0].physical_offset;
+        uint64_t writes=d.writes;REQUIRE(vol->trim(v,at,g.cluster)!=IFS_FS_OK && d.writes==writes);
+        void *plan=NULL;OK(defrag->plan(v,"/",policy,&plan));REQUIRE(plan);
+        uint64_t moved=0;OK(defrag->execute(v,plan,&moved));REQUIRE(moved>0);
+        OK(defrag->verify(v,plan));defrag->release_plan(v,plan);
+        OK(defrag->map(v,"/TARGET.BIN",0,e,8,&n));REQUIRE(n==1);
+        payload(v,"/TARGET.BIN",target,g.cluster*3u);payload(v,"/BLOCK.BIN",blocker,g.cluster);
+        OK(vol->sync(v));clean(v);audit_allocation(v,&d);
+        uint32_t free_cluster=2;while(free_cluster<g.count+2 && fat_entry(&d,g,free_cluster))free_cluster++;
+        REQUIRE(free_cluster<g.count+2);
+        uint64_t free_at=g.data+(uint64_t)(free_cluster-2)*g.cluster;
+        OK(vol->trim(v,free_at,g.cluster));OK(core->unmount(v));
+        IfsFsMediaTargetV2 m={.host=&h,.variant=width};
+        OK(media->retire(&m,free_at,g.cluster));
+        REQUIRE(fat_entry(&d,g,free_cluster)==(width==12?0xff7u:0xfff7u));
+        v=mount_disk(&h);payload(v,"/TARGET.BIN",target,g.cluster*3u);
+        payload(v,"/BLOCK.BIN",blocker,g.cluster);clean(v);audit_allocation(v,&d);
+        uint64_t repaired=99;OK(defrag->recover(v,0,&repaired));REQUIRE(!repaired);
+        OK(core->unmount(v));free(target);free(blocker);free(d.data);
+    }
+}
+static void fault_probe(void){
+    Disk d=disk(width==12?1474560u:16777216u,512);IfsFsHostRuntimeV2 h=host(&d,0);
+    OK(vol->format(&h,width,"FAULT",0));uint64_t before=d.writes;uint32_t variant=0;
+    d.fail_read=1;REQUIRE(core->probe(&h,&variant)!=IFS_FS_OK);
+    REQUIRE(d.writes==before);d.fail_read=0;
+    void *v=mount_disk(&h);clean(v);OK(core->unmount(v));free(d.data);
+}
+
 static Disk load_image(const char *path){
     FILE *f=fopen(path,"rb");REQUIRE(f);REQUIRE(!fseek(f,0,SEEK_END));long size=ftell(f);
     REQUIRE(size>0 && !fseek(f,0,SEEK_SET));Disk d=disk((size_t)size,512);
@@ -286,7 +335,7 @@ int main(int argc,char **argv){
     else{
         lifecycle(512,width==12?1474560u:16777216u);
         lifecycle(4096,width==12?8388608u:67108864u);
-        model();recovery();multivolume();
+        model();recovery();multivolume();maintenance();fault_probe();
     }
     REQUIRE(!dlclose(lib));printf("FAT%u independent qualification PASS\n",width);return 0;
 }

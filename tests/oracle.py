@@ -78,6 +78,9 @@ with tempfile.TemporaryDirectory(prefix="fat-qualification-") as td:
             result = subprocess.run(["fsck.fat", "-n", image], capture_output=True, text=True)
             print(result.stdout, result.stderr)
             assert result.returncode in (0, 1)
+            diagnostics = result.stdout + result.stderr
+            expected = {"primary-header": ("FATs differ", "FAT"), "directory-size": ("non-zero size",), "lfn-reserved": ("Reserved field",)}
+            assert any(s in diagnostics for s in expected[damage]), diagnostics
             assert hashlib.sha256(image.read_bytes()).digest() == before
             provider("repair", image)
             fsck(image)
