@@ -14,7 +14,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-typedef struct { int fd; uint64_t bytes; uint32_t sector; unsigned writes,flushes,fail_flush; int fail_reads; unsigned failed_reads; } Disk;
+typedef struct { int fd; uint64_t bytes; uint32_t sector; unsigned reads,writes,flushes,fail_flush; int fail_reads; unsigned failed_reads; } Disk;
 static int bounds(const Disk *d,uint64_t at,uint32_t n)
 { return d->sector && !(at%d->sector) && !(n%d->sector) &&
          at<=d->bytes && n<=d->bytes-at; }
@@ -30,6 +30,7 @@ static int rd(void *u,uint64_t at,void *p,uint32_t n)
         if (observed_unmount!=IFS_FS_BUSY) return -1;
     }
     Disk *d=u;
+    ++d->reads;
     if (d->fail_reads) { ++d->failed_reads; return -1; }
     return bounds(d,at,n) &&
         pread(d->fd,p,n,(off_t)at)==(ssize_t)n?0:-1;
@@ -288,6 +289,45 @@ static int codepage_regression(const IfsFsModuleApiV2 *api,IfsFsHostRuntimeV2 *i
            fs->read(session,path,0u,&value,1u)!=IFS_FS_OK || value!='x' ||
            fs->unmount(session)!=IFS_FS_OK)return 1;
     }
+    return 0;
+}
+
+/* Exercise the production indexed interface, including backward seeks,
+ * buffer retries, mutation invalidation and the sequential I/O bound. */
+static int listing_regression(const IfsFsModuleApiV2 *api,IfsFsHostRuntimeV2 *io,Disk *disk)
+{
+    const IfsFsCoreOpsV2 *fs=(const void*)ifs_fs_group_v2(api,IFS_FS_GROUP_CORE);
+    const IfsFsVolumeOpsV2 *vol=(const void*)ifs_fs_group_v2(api,IFS_FS_GROUP_VOLUME);
+    IfsFsVolumeInfoV2 info={.structure_bytes=sizeof info};
+    void *session=NULL;
+    char path[64],name[768],expected[32],tiny[1];
+    IfsFsEntryV2 entry={.structure_bytes=sizeof entry,.name=name,.name_capacity=sizeof name};
+    if(vol->format(io,12u,NULL,0u)!=IFS_FS_OK || fs->mount(io,&session,&info)!=IFS_FS_OK ||
+       fs->create(session,"/LIST",IFS_FS_ENTRY_DIRECTORY)!=IFS_FS_OK)return 1;
+    for(unsigned i=0;i<128u;++i){
+        snprintf(path,sizeof path,"/LIST/F%03u.TXT",i);
+        if(fs->create(session,path,IFS_FS_ENTRY_FILE)!=IFS_FS_OK)return 1;
+    }
+    unsigned reads=disk->reads;
+    for(unsigned i=0;i<128u;++i){
+        snprintf(expected,sizeof expected,"F%03u.TXT",i);
+        if(fs->directory_entry(session,"/LIST",i,&entry)!=IFS_FS_OK ||
+           strcmp(name,expected))return 1;
+    }
+    if(fs->directory_entry(session,"/LIST",128u,&entry)!=IFS_FS_END ||
+       disk->reads-reads>128u)return 1;
+    entry.name=tiny;entry.name_capacity=sizeof tiny;
+    if(fs->directory_entry(session,"/LIST",5u,&entry)!=IFS_FS_NO_SPACE)return 1;
+    entry.name=name;entry.name_capacity=sizeof name;
+    if(fs->directory_entry(session,"/LIST",5u,&entry)!=IFS_FS_OK ||
+       strcmp(name,"F005.TXT") ||
+       fs->remove(session,"/LIST/F005.TXT")!=IFS_FS_OK ||
+       fs->directory_entry(session,"/LIST",5u,&entry)!=IFS_FS_OK ||
+       strcmp(name,"F006.TXT") ||
+       fs->directory_entry(session,"/",0u,&entry)!=IFS_FS_OK ||
+       strcmp(name,"LIST") ||
+       fs->directory_entry(session,"/LIST",0u,&entry)!=IFS_FS_OK ||
+       strcmp(name,"F000.TXT") || fs->unmount(session)!=IFS_FS_OK)return 1;
     return 0;
 }
 
@@ -690,6 +730,7 @@ int main(int argc,char **argv)
        fs->unmount(session)!=IFS_FS_OK || flush(&disk)!=0)
         return fail("enumerate/delete/final integrity");
 
+    if(listing_regression(api,&io,&disk)!=0)return fail("native sequential directory cursor");
     if(codepage_regression(api,&io,&disk)!=0)return fail("foreign OEM codepage compatibility");
     if(relocation_regression(api,&io,&disk)!=0)return fail("durable native relocation qualification");
 

@@ -54,6 +54,19 @@ static uint16_t short_codepage=437u;
 static int format_preview;
 static int preview_boot_seen;
 static uint8_t preview_boot[512];
+/* A bounded, mount-local sequential directory cursor. Never retain a
+ * FatFs directory across a media mutation or a native detach. */
+static DIR listing_dir;
+static char listing_path[4096];
+static IfsFatfsEntry listing_entry;
+static uint32_t listing_index;
+static int listing_open,listing_valid,listing_have_entry,listing_end;
+static void listing_reset(void)
+{
+    if(listing_open)(void)f_closedir(&listing_dir);
+    listing_open=listing_valid=listing_have_entry=listing_end=0;
+    listing_index=0u;
+}
 static int sector_valid(void)
 {
     return device.read_at && device.write_at && device.flush &&
@@ -102,6 +115,8 @@ DRESULT disk_write(BYTE pdrv, const BYTE *src, LBA_t sector, UINT count)
         }
         return RES_OK;
     }
+    /* A failed or partial native write can also change directory data. */
+    listing_valid=0;
     return device.write_at(device.user, (uint64_t)sector*device.sector_bytes,
                            src, count*device.sector_bytes) == 0 ?
            RES_OK : RES_ERROR;
@@ -175,6 +190,7 @@ static int attach(const IfsFatfsIo *io)
 static int detach(void)
 {
     if (!selected) return -1;
+    listing_reset();
     if (f_mount(0, "0:", 0) != FR_OK) return -1;
     selected = 0;
     bound = 0;
@@ -340,23 +356,34 @@ static int stat_path(const char *path, IfsFatfsEntry *out)
     out->attributes=i.fattrib;
     return 0;
 }
+/* Common V2 exposes indexed enumeration. Keep the actual native cursor
+ * rather than scanning entries 0..N for every index. Same-index retries
+ * (e.g. a larger output buffer) return the cached record. Backward
+ * seeks, path changes, writes and unmounts reset the cursor. */
 static int nth_dir_entry(const char *path,uint32_t nth,IfsFatfsEntry *out)
 {
-    DIR d;
     FILINFO i;
-    int ok=0;
-    if(!selected || !path || !out || f_opendir(&d,path)!=FR_OK) return -1;
-    for(uint32_t n=0;n<=nth;++n) {
-        if(f_readdir(&d,&i)!=FR_OK) goto done;
-        if(i.fname[0]=='\0') {ok=1;goto done;}
+    if(!selected || !path || !out)return -1;
+    if(!listing_valid || strcmp(path,listing_path) ||
+       (listing_have_entry && nth<listing_index)){
+        listing_reset();
+        size_t len=strlen(path);
+        if(len>=sizeof listing_path || f_opendir(&listing_dir,path)!=FR_OK)return -1;
+        memcpy(listing_path,path,len+1u);
+        listing_open=listing_valid=1;
     }
-    copy_name(out->name,i.fname);
-    out->bytes=(uint32_t)i.fsize;
-    out->attributes=i.fattrib;
-    ok=2;
-done:
-    if(f_closedir(&d)!=FR_OK) return -1;
-    return ok==2?0:ok==1?1:-1;
+    if(listing_have_entry && nth==listing_index){*out=listing_entry;return 0;}
+    if(listing_end)return 1;
+    for(;;){
+        if(f_readdir(&listing_dir,&i)!=FR_OK){listing_reset();return -1;}
+        if(!i.fname[0]){listing_end=1;return 1;}
+        if(listing_have_entry)++listing_index;
+        listing_have_entry=1;
+        copy_name(listing_entry.name,i.fname);
+        listing_entry.bytes=(uint32_t)i.fsize;
+        listing_entry.attributes=i.fattrib;
+        if(listing_index==nth){*out=listing_entry;return 0;}
+    }
 }
 static uint16_t boot16(unsigned offset)
 {
@@ -554,6 +581,7 @@ static int common_write(void *context, uint64_t offset,
                         const void *source, uint32_t bytes)
 {
     const IfsFsHostRuntimeV2 *host = (const IfsFsHostRuntimeV2 *)context;
+    listing_valid=0;
     return ifs_fs_host_write_bytes_v2(host, offset, source, bytes)==IFS_FS_OK ? 0 : -1;
 }
 static int common_flush(void *context)
