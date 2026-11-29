@@ -864,10 +864,13 @@ static void directory_cache_suite(Image *i,unsigned width)
     }
     OK(fs->create(v,"/DIR/Repeated long filename.bin",IFS_FS_ENTRY_FILE));
     OK(fs->write(v,"/DIR/Repeated long filename.bin",0,"old",3));
+    /* Discard the creation/initial-write lookup cache before timing. */
+    OK(fs->unmount(v));OK(fs->mount(&h,&v,&info));
     char name[300];IfsFsEntryV2 e={.structure_bytes=sizeof e,.name=name,.name_capacity=sizeof name};
     unsigned reads=i->reads;OK(fs->stat(v,"/DIR/Repeated long filename.bin",&e));
     unsigned cold=i->reads-reads;
     reads=i->reads;OK(fs->stat(v,"/DIR/Repeated long filename.bin",&e));
+    printf("Directory lookup host reads: cold=%u warm=%u\n",cold,i->reads-reads);
     REQUIRE(i->reads-reads<cold && e.size_bytes==3);
     OK(fs->rename(v,"/DIR/Repeated long filename.bin","/DIR/Another name.bin"));
     REQUIRE(fs->stat(v,"/DIR/Repeated long filename.bin",&e)==IFS_FS_NOT_FOUND);
