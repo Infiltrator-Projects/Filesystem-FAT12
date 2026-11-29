@@ -368,6 +368,12 @@ static int handles_regression(const IfsFsModuleApiV2 *api,IfsFsHostRuntimeV2 *io
        ops->pread(v,w,6u,data,sizeof data,&n)!=IFS_FS_OK || n!=2u || data[0] || data[1] ||
        ops->sync(v,w,IFS_FS_SYNC_DATA_ONLY)!=IFS_FS_OK ||
        ops->close(v,w)!=IFS_FS_OK || ops->close(v,w)!=IFS_FS_INVALID)return 1;
+    /* A zero-byte path write past EOF must be an exact media no-op. */
+    IfsFsVolumeInfoV2 before={.structure_bytes=sizeof before},after={.structure_bytes=sizeof after};
+    if(vol->query(v,&before)!=IFS_FS_OK ||
+       fs->write(v,"/HANDLE.TXT",(uint64_t)info.block_bytes*3u,NULL,0u)!=IFS_FS_OK ||
+       fs->stat(v,"/HANDLE.TXT",&entry)!=IFS_FS_OK || entry.size_bytes!=8u ||
+       vol->query(v,&after)!=IFS_FS_OK || before.free_bytes!=after.free_bytes)return 1;
     if(ops->open(v,"/HANDLE.TXT",IFS_FS_OPEN_READ,&reader)!=IFS_FS_OK ||
        ops->open(v,"/HANDLE.TXT",IFS_FS_OPEN_READ,&other)!=IFS_FS_OK ||
        ops->pread(v,reader,0u,data,sizeof data,&n)!=IFS_FS_OK || n!=8u ||

@@ -263,6 +263,9 @@ static int file_write(const char *path,uint32_t offset,const void *buffer,uint32
         return IFS_FS_INVALID;
     FRESULT result=f_open(&f,path,FA_WRITE|FA_OPEN_EXISTING);
     if (result!=FR_OK) return fat_status(result);
+    /* A zero-length write validates the open but must not allocate a gap,
+     * extend the file, change timestamps or consume free clusters. */
+    if(!n)return fat_status(f_close(&f));
     /* A full volume can clip a successful seek or short-write. Report
      * exhaustion distinctly and never write at a clipped file offset. */
     int rc=fat_status(prefer_contiguous(&f,(FSIZE_t)offset+n));
