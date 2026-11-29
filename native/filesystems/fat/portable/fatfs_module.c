@@ -857,6 +857,27 @@ static int guarded_common_directory_entry(void *context, const char *path,
     return v2_leave_operation(common_directory_entry(context,path,index,out));
 }
 
+/* FAT stores access dates at day resolution. A successful data read on
+ * an exclusive writable mount may update that date, but firmware,
+ * read-only hosts, active relocation plans and hosts lacking a valid
+ * clock must never acquire an implicit write side effect. */
+static int fat_meta_encode(int64_t ns,WORD *date,WORD *time,BYTE *fraction);
+static int common_record_access(const char *path)
+{
+    const IfsFsHostRuntimeV2 *h=&common_session.host;
+    if (!common_writable() || !(h->capabilities&IFS_FS_HOST_CLOCK) || !h->realtime_ns)
+        return IFS_FS_OK;
+    const uint64_t now=h->realtime_ns(h->context);
+    WORD date=0,time=0; BYTE fraction=0;
+    if (now>INT64_MAX || fat_meta_encode((int64_t)now,&date,&time,&fraction)!=IFS_FS_OK)
+        return IFS_FS_OK;
+    FILINFO info={0};
+    FRESULT fr=f_stat(path,&info);
+    if (fr!=FR_OK) return fat_status(fr);
+    if (info.adate==date) return IFS_FS_OK;
+    info.adate=date;
+    return fat_status(f_ifs_utime(path,&info,4u));
+}
 static int common_file_read(void *context, const char *path, uint64_t offset,
                             void *destination, uint32_t length)
 {
@@ -869,6 +890,7 @@ static int common_file_read(void *context, const char *path, uint64_t offset,
     if ((rc=common_path(path,p))!=IFS_FS_OK) return rc;
     common_read_failure=IFS_FS_OK;
     rc=file_read(p,(uint32_t)offset,destination,length);
+    if (rc==IFS_FS_OK && length) rc=common_record_access(p);
     return rc!=IFS_FS_OK && common_read_failure!=IFS_FS_OK?
         common_read_failure:rc;
 }

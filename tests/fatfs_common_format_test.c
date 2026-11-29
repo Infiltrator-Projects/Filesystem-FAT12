@@ -294,10 +294,11 @@ int main(int argc,char **argv)
         const IfsFsMetadataOpsV2 *meta=(const void*)ifs_fs_group_v2(api,IFS_FS_GROUP_METADATA);
         IfsFsMetadataV2 set={.structure_bytes=sizeof(set),.mask=IFS_FS_META_SET_TIMES,
             .created_ns=INT64_C(1709212456120000000),.modified_ns=INT64_C(1709212456000000000),
-            .accessed_ns=INT64_C(1709164800000000000)};
+            .accessed_ns=INT64_C(1709078400000000000)};
         IfsFsMetadataV2 got={.structure_bytes=sizeof(got)};
         if(!meta || !meta->get || !meta->set ||
            fs->create(session,"/META.TXT",IFS_FS_ENTRY_FILE)!=IFS_FS_OK ||
+           fs->write(session,"/META.TXT",0u,"x",1u)!=IFS_FS_OK ||
            meta->set(session,"/META.TXT",&set)!=IFS_FS_OK ||
            vol->sync(session)!=IFS_FS_OK ||
            fs->unmount(session)!=IFS_FS_OK)
@@ -309,6 +310,25 @@ int main(int argc,char **argv)
            got.created_ns!=set.created_ns || got.modified_ns!=set.modified_ns ||
            got.accessed_ns!=set.accessed_ns || got.changed_ns)
             return fail("native FAT metadata persisted across remount");
+        char data=0;
+        if(fs->read(session,"/META.TXT",0u,&data,1u)!=IFS_FS_OK || data!='x' ||
+           meta->get(session,"/META.TXT",&got)!=IFS_FS_OK ||
+           got.accessed_ns!=INT64_C(1709164800000000000) ||
+           got.created_ns!=set.created_ns || got.modified_ns!=set.modified_ns)
+            return fail("writable FAT read must update only the access date");
+        unsigned same_day=disk.writes;
+        if(fs->read(session,"/META.TXT",0u,&data,1u)!=IFS_FS_OK ||
+           disk.writes!=same_day || fs->unmount(session)!=IFS_FS_OK)
+            return fail("same-day access must not write media again");
+        session=NULL;info.structure_bytes=sizeof info;
+        if(fs->mount(&io,&session,&info)!=IFS_FS_OK)
+            return fail("mount FAT without clock");
+        unsigned no_clock=disk.writes;
+        if(fs->read(session,"/META.TXT",0u,&data,1u)!=IFS_FS_OK ||
+           meta->get(session,"/META.TXT",&got)!=IFS_FS_OK ||
+           got.accessed_ns!=INT64_C(1709164800000000000) ||
+           disk.writes!=no_clock)
+            return fail("clockless FAT read must preserve the access date");
         set.mask=IFS_FS_META_SET_MODE;set.attributes=0x22u;
         if(meta->set(session,"/META.TXT",&set)!=IFS_FS_OK ||
            meta->get(session,"/META.TXT",&got)!=IFS_FS_OK || got.attributes!=0x22u ||
