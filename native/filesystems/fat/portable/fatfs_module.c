@@ -1563,49 +1563,56 @@ static int fat_metadata_get(void *ctx,const char *path,IfsFsMetadataV2 *out)
     if(fr!=FR_OK)return v2_leave_operation(common_read_failure!=IFS_FS_OK?
         common_read_failure:fat_status(fr));
     IfsFsMetadataV2 result={.structure_bytes=sizeof(result),
-        .mask=IFS_FS_META_GET_TIMES|IFS_FS_META_GET_MODE,
+        .mask=IFS_FS_METADATA_ATTRIBUTES,
         .attributes=info.fattrib,
         .created_ns=fat_meta_decode(info.crdate,info.crtime,info.crtime10),
         .modified_ns=fat_meta_decode(info.fdate,info.ftime,0u),
         .accessed_ns=fat_meta_decode(info.adate,0u,0u)};
+    if(result.created_ns)result.mask|=IFS_FS_METADATA_CREATED;
+    if(result.modified_ns)result.mask|=IFS_FS_METADATA_MODIFIED;
+    if(result.accessed_ns)result.mask|=IFS_FS_METADATA_ACCESSED;
     *out=result;
     return v2_leave_operation(IFS_FS_OK);
 }
 static int fat_metadata_set(void *ctx,const char *path,const IfsFsMetadataV2 *in)
 {
-    char p[4096];FILINFO info={0};int rc;BYTE fraction=0;WORD unused=0;
-    if(!in || in->structure_bytes<sizeof(*in))return IFS_FS_INVALID;
-    /* Each mutation is one native operation. No mixed metadata transaction
-     * or unsupported POSIX ownership/change time is silently accepted. */
-    if(in->mask!=IFS_FS_META_SET_TIMES && in->mask!=IFS_FS_META_SET_MODE)
-        return IFS_FS_UNSUPPORTED;
+    char p[4096];FILINFO info={0};int rc;BYTE fraction=0,mask=0;WORD unused=0;
+    const uint32_t supported=IFS_FS_METADATA_CREATED|IFS_FS_METADATA_MODIFIED|
+        IFS_FS_METADATA_ACCESSED|IFS_FS_METADATA_ATTRIBUTES;
+    if(!in || in->structure_bytes<sizeof(*in) || !in->mask)return IFS_FS_INVALID;
+    if(in->mask&~supported)return IFS_FS_UNSUPPORTED;
     if(!v2_enter_operation())return IFS_FS_BUSY;
     if(!common_session_valid(ctx))return v2_leave_operation(IFS_FS_INVALID);
     if(!common_writable())return v2_leave_operation(IFS_FS_ACCESS);
     if((rc=common_path(path,p))!=IFS_FS_OK)return v2_leave_operation(rc);
     if(!p[3])return v2_leave_operation(IFS_FS_UNSUPPORTED);
-    common_read_failure=IFS_FS_OK;
-    FRESULT fr;
-    if(in->mask==IFS_FS_META_SET_TIMES){
-        if(in->changed_ns)return v2_leave_operation(IFS_FS_UNSUPPORTED);
+    /* Validate every selected field before any native mutation. FAT
+     * creation and access dates may be absent; modification is mandatory.
+     * Nonselected fields must survive unchanged, including DOS flags. */
+    if(in->mask&IFS_FS_METADATA_CREATED){
         if(in->created_ns && (rc=fat_meta_encode(in->created_ns,&info.crdate,
-             &info.crtime,&info.crtime10))!=IFS_FS_OK)return v2_leave_operation(rc);
+            &info.crtime,&info.crtime10))!=IFS_FS_OK)return v2_leave_operation(rc);
+        mask|=1u;
+    }
+    if(in->mask&IFS_FS_METADATA_MODIFIED){
         if((rc=fat_meta_encode(in->modified_ns,&info.fdate,&info.ftime,&fraction))
             !=IFS_FS_OK)return v2_leave_operation(rc);
-        if(in->accessed_ns && (rc=fat_meta_encode(in->accessed_ns,&info.adate,
-             &unused,&fraction))!=IFS_FS_OK)return v2_leave_operation(rc);
-        fr=f_ifs_utime(p,&info,7u);
-    }else{
-        const uint32_t mutable=AM_RDO|AM_HID|AM_SYS|AM_ARC;
-        if(in->mode || in->owner || in->group || (in->attributes&~(mutable|AM_DIR)))
-            return v2_leave_operation(IFS_FS_UNSUPPORTED);
-        fr=f_stat(p,&info);
-        if(fr!=FR_OK)return v2_leave_operation(common_read_failure!=IFS_FS_OK?
-            common_read_failure:fat_status(fr));
-        if((in->attributes&AM_DIR)!=(info.fattrib&AM_DIR))
-            return v2_leave_operation(IFS_FS_INVALID);
-        fr=f_chmod(p,(BYTE)(in->attributes&mutable),(BYTE)mutable);
+        mask|=2u;
     }
+    if(in->mask&IFS_FS_METADATA_ACCESSED){
+        if(in->accessed_ns && (rc=fat_meta_encode(in->accessed_ns,&info.adate,
+            &unused,&fraction))!=IFS_FS_OK)return v2_leave_operation(rc);
+        mask|=4u;
+    }
+    if(in->mask&IFS_FS_METADATA_ATTRIBUTES){
+        const uint32_t mutable=AM_RDO|AM_HID|AM_SYS|AM_ARC;
+        if(in->attributes&~(mutable|AM_DIR))return v2_leave_operation(IFS_FS_INVALID);
+        info.fattrib=(BYTE)in->attributes;mask|=8u;
+    }
+    /* The native engine updates the one short directory entry and syncs
+     * it once, even when times and DOS flags are selected together. */
+    common_read_failure=IFS_FS_OK;
+    FRESULT fr=f_ifs_setmeta(p,&info,mask);
     return v2_leave_operation(common_read_failure!=IFS_FS_OK?
         common_read_failure:fat_status(fr));
 }

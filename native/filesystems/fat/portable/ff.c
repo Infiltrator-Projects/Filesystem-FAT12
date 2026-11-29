@@ -5529,10 +5529,10 @@ FRESULT f_chmod (
 /* API: Change Timestamp                                                 */
 /*-----------------------------------------------------------------------*/
 
-FRESULT f_ifs_utime (
+FRESULT f_ifs_setmeta (
 	const TCHAR* path,	/* Pointer to the file/directory name */
 	const FILINFO* fno,	/* Timestamp to be set */
-	BYTE mask			/* Created=1, modified=2, accessed=4 */
+	BYTE mask			/* Created=1, modified=2, accessed=4, attributes=8 */
 )
 {
 	FRESULT res;
@@ -5541,7 +5541,7 @@ FRESULT f_ifs_utime (
 	DEF_NAMEBUFF
 
 
-	if (!fno || !mask || (mask & ~7)) return FR_INVALID_PARAMETER;
+	if (!fno || !mask || (mask & ~15)) return FR_INVALID_PARAMETER;
 
 	/* Get logical drive and mount the volume if needed */
 	res = mount_volume(&path, &fs, FA_WRITE);
@@ -5551,6 +5551,12 @@ FRESULT f_ifs_utime (
 		INIT_NAMEBUFF(fs);
 		res = follow_path(&dj, path);	/* Follow the file path */
 		if (res == FR_OK && (dj.fn[NSFLAG] & (NS_DOT | NS_NONAME))) res = FR_INVALID_NAME;	/* Check object validity */
+		/* Validate the complete change before touching the directory entry.
+		 * Directory type is immutable; only the four DOS flags are writable. */
+		if (res == FR_OK && (mask & 8) &&
+		    ((fno->fattrib & ~(AM_RDO|AM_HID|AM_SYS|AM_ARC|AM_DIR)) ||
+		     (fno->fattrib & AM_DIR)!=(dj.dir[DIR_Attr] & AM_DIR)))
+			res=FR_INVALID_PARAMETER;
 		if (res == FR_OK) {
 #if FF_FS_EXFAT
 			if (fs->fs_type == FS_EXFAT) {	/* On the exFAT volume */
@@ -5580,6 +5586,10 @@ FRESULT f_ifs_utime (
 				}
 #endif
 				if (mask & 4) st_16(dj.dir + DIR_LstAccDate, fno->adate);
+				if (mask & 8) {
+					const BYTE mutable=AM_RDO|AM_HID|AM_SYS|AM_ARC;
+					dj.dir[DIR_Attr]=(dj.dir[DIR_Attr] & (BYTE)~mutable)|(fno->fattrib & mutable);
+				}
 				fs->wflag = 1;
 			}
 			if (res == FR_OK) {
@@ -5590,6 +5600,11 @@ FRESULT f_ifs_utime (
 	}
 
 	LEAVE_FF(fs, res);
+}
+
+FRESULT f_ifs_utime (const TCHAR* path, const FILINFO* fno, BYTE mask)
+{
+	return mask && !(mask & ~7)?f_ifs_setmeta(path,fno,mask):FR_INVALID_PARAMETER;
 }
 
 FRESULT f_utime (const TCHAR* path, const FILINFO* fno)

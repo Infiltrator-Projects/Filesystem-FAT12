@@ -414,7 +414,7 @@ int main(int argc,char **argv)
     {
         const uint64_t empty_free=info.free_bytes;
         const IfsFsMetadataOpsV2 *meta=(const void*)ifs_fs_group_v2(api,IFS_FS_GROUP_METADATA);
-        IfsFsMetadataV2 set={.structure_bytes=sizeof(set),.mask=IFS_FS_META_SET_TIMES,
+        IfsFsMetadataV2 set={.structure_bytes=sizeof(set),.mask=IFS_FS_METADATA_CREATED|IFS_FS_METADATA_MODIFIED|IFS_FS_METADATA_ACCESSED,
             .created_ns=INT64_C(1709212456120000000),.modified_ns=INT64_C(1709212456000000000),
             .accessed_ns=INT64_C(1709078400000000000)};
         IfsFsMetadataV2 got={.structure_bytes=sizeof(got)};
@@ -428,7 +428,7 @@ int main(int argc,char **argv)
         session=NULL;info.structure_bytes=sizeof info;
         if(fs->mount(&clock_io,&session,&info)!=IFS_FS_OK ||
            meta->get(session,"/META.TXT",&got)!=IFS_FS_OK ||
-           got.mask!=(IFS_FS_META_GET_TIMES|IFS_FS_META_GET_MODE) ||
+           got.mask!=(IFS_FS_METADATA_CREATED|IFS_FS_METADATA_MODIFIED|IFS_FS_METADATA_ACCESSED|IFS_FS_METADATA_ATTRIBUTES) ||
            got.created_ns!=set.created_ns || got.modified_ns!=set.modified_ns ||
            got.accessed_ns!=set.accessed_ns || got.changed_ns)
             return fail("native FAT metadata persisted across remount");
@@ -451,9 +451,28 @@ int main(int argc,char **argv)
            got.accessed_ns!=INT64_C(1709164800000000000) ||
            disk.writes!=no_clock)
             return fail("clockless FAT read must preserve the access date");
-        set.mask=IFS_FS_META_SET_MODE;set.attributes=0x22u;
+        set.mask=IFS_FS_METADATA_ATTRIBUTES;set.attributes=0x22u;
         if(meta->set(session,"/META.TXT",&set)!=IFS_FS_OK ||
            meta->get(session,"/META.TXT",&got)!=IFS_FS_OK || got.attributes!=0x22u ||
+           got.created_ns!=set.created_ns || got.modified_ns!=set.modified_ns ||
+           got.accessed_ns!=INT64_C(1709164800000000000))
+            return fail("native FAT attributes must preserve all unselected timestamps");
+        set.mask=IFS_FS_METADATA_MODIFIED|IFS_FS_METADATA_ATTRIBUTES;
+        set.modified_ns=INT64_C(1709212458000000000);set.attributes=0x24u;
+        if(meta->set(session,"/META.TXT",&set)!=IFS_FS_OK ||
+           meta->get(session,"/META.TXT",&got)!=IFS_FS_OK ||
+           got.modified_ns!=set.modified_ns || got.attributes!=0x24u ||
+           got.created_ns!=set.created_ns || got.accessed_ns!=INT64_C(1709164800000000000))
+            return fail("combined native FAT metadata change");
+        unsigned before_invalid=disk.writes;
+        set.mask=IFS_FS_METADATA_CHANGED;
+        if(meta->set(session,"/META.TXT",&set)!=IFS_FS_UNSUPPORTED || disk.writes!=before_invalid)
+            return fail("unsupported change timestamp modified FAT media");
+        set.mask=IFS_FS_METADATA_CREATED;set.created_ns=0;
+        if(meta->set(session,"/META.TXT",&set)!=IFS_FS_OK ||
+           meta->get(session,"/META.TXT",&got)!=IFS_FS_OK ||
+           (got.mask&IFS_FS_METADATA_CREATED) || got.created_ns ||
+           got.modified_ns!=set.modified_ns || got.attributes!=0x24u ||
            fs->remove(session,"/META.TXT")!=IFS_FS_OK)
             return fail("native FAT DOS attributes through Common V2");
         /* The previous mount snapshot included META.TXT's one allocated

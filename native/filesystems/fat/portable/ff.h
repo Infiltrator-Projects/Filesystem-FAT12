@@ -350,6 +350,7 @@ FRESULT f_chmod (const TCHAR* path, BYTE attr, BYTE mask);			/* Change attribute
 FRESULT f_utime (const TCHAR* path, const FILINFO* fno);
 #if FF_IFS_FULL_METADATA
 FRESULT f_ifs_utime (const TCHAR* path, const FILINFO* fno, BYTE mask);
+FRESULT f_ifs_setmeta (const TCHAR* path, const FILINFO* fno, BYTE mask);
 #endif			/* Change timestamp of a file/dir */
 FRESULT f_chdir (const TCHAR* path);								/* Change current directory */
 FRESULT f_chdrive (const TCHAR* path);								/* Change current drive */
