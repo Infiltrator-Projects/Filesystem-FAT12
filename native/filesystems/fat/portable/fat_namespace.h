@@ -19,7 +19,7 @@ typedef struct {
     IfsClassicFatVolume g;
     uint8_t *fat,*seen;
     NsDir *queue;
-    uint32_t queued,limit;
+    uint32_t queued,queue_capacity,limit;
     uint64_t errors;
     NsPatch *patches;
     uint32_t serial;
@@ -36,6 +36,25 @@ typedef struct {
     uint8_t *names;
     size_t capacity,used;
 } NsState;
+/* The ownership pass already validates directory chains. A compact visited
+ * bitmap and a demand-sized work queue are sufficient for namespace checks;
+ * reserve entries for actual directories, not every possible data cluster. */
+static int ns_seen(const NsScan *s,unsigned c)
+{return (s->seen[c/8u]>>(c%8u))&1u;}
+static int ns_enqueue(NsScan *s,unsigned child,unsigned parent)
+{
+    if(s->queued>=s->limit)return IFS_FS_CORRUPT;
+    if(s->queued==s->queue_capacity){
+        unsigned cap=s->queue_capacity?s->queue_capacity*2u:8u;
+        if(cap>s->limit)cap=s->limit;
+        NsDir *next=s->h->allocate(s->h->context,(size_t)cap*sizeof(*next));
+        if(!next)return IFS_FS_NO_MEMORY;
+        if(s->queue){memcpy(next,s->queue,(size_t)s->queued*sizeof(*next));s->h->release(s->h->context,s->queue);}
+        s->queue=next;s->queue_capacity=cap;
+    }
+    s->seen[child/8u]|=(uint8_t)(1u<<(child%8u));
+    s->queue[s->queued++]=(NsDir){child,parent};return IFS_FS_OK;
+}
 static int ns_cancel(const NsScan *s)
 {return s->h->cancelled && s->h->cancelled(s->h->context);}
 static unsigned ns_next(const NsScan *s,unsigned c)
@@ -306,9 +325,9 @@ static int ns_record(NsState *d,const uint8_t *e,uint64_t at,int prepass)
      * collision-free repair aliases. */
     if(e[11]&0x10u){
         unsigned child=fj_u16(e+26);
-        if(child<2u || child>=s->limit || s->queued>=s->limit || s->seen[child]){
+        if(child<2u || child>=s->limit || s->queued>=s->limit || ns_seen(s,child)){
             ++s->errors;s->ambiguous=1;
-        }else{s->seen[child]=1;s->queue[s->queued++]=(NsDir){child,d->dir.self};}
+        }else{return ns_enqueue(s,child,d->dir.self);}
     }
     return IFS_FS_OK;
 }
@@ -323,8 +342,10 @@ static int ns_walk(NsState *d,int prepass,NsState *all)
         if(ns_cancel(s))return IFS_FS_BUSY;
         uint64_t base=cluster?s->g.data_offset+(uint64_t)(cluster-2u)*s->g.cluster_bytes:s->g.root_offset;
         uint32_t bytes=cluster?s->g.cluster_bytes:s->g.root_entries*32u;
-        for(uint32_t off=0;off<bytes && !ended;off+=s->g.bytes_per_sector){
-            uint32_t take=bytes-off<s->g.bytes_per_sector?bytes-off:s->g.bytes_per_sector;
+        /* Read a bounded, contiguous directory window rather than one
+         * native sector per callback. No cache survives this scan. */
+        for(uint32_t off=0;off<bytes && !ended;off+=sizeof sector){
+            uint32_t take=bytes-off<sizeof sector?bytes-off:sizeof sector;
             rc=ifs_fs_host_read_bytes_v2(s->h,base+off,sector,take);if(rc!=IFS_FS_OK)return rc;
             for(uint32_t j=0;j<take;j+=32,++d->ordinal){
                 const uint8_t *e=sector+j;uint64_t at=base+off+j;
@@ -378,14 +399,14 @@ static int ns_scan(void *context,int repair,uint64_t *errors)
     size_t used=IFS_FATFS_ONLY==12?((size_t)(s.limit-1u)+(s.limit-1u)/2u+2u):(size_t)s.limit*2u;
     if(used>bytes)return IFS_FS_CORRUPT;
     s.fat=h->allocate(h->context,used);
-    s.seen=h->allocate(h->context,s.limit);
-    s.queue=h->allocate(h->context,(size_t)s.limit*sizeof(*s.queue));
+    size_t seen_bytes=(s.limit+7u)/8u;
+    s.seen=h->allocate(h->context,seen_bytes);
     int rc=IFS_FS_NO_MEMORY;
-    if(!s.fat || !s.seen || !s.queue)goto done;
-    memset(s.seen,0,s.limit);
+    if(!s.fat || !s.seen)goto done;
+    memset(s.seen,0,seen_bytes);
     rc=ifs_fs_host_read_bytes_v2(h,s.g.fat_offset,s.fat,(uint32_t)used);if(rc!=IFS_FS_OK)goto done;
     rc=ifs_fs_host_read_bytes_v2(h,0,s.boot,sizeof s.boot);if(rc!=IFS_FS_OK)goto done;
-    s.queue[s.queued++]=(NsDir){0,0};
+    rc=ns_enqueue(&s,0,0);if(rc!=IFS_FS_OK)goto done;
     for(uint32_t n=0;n<s.queued;++n){
         NsState d={.s=&s,.dir=s.queue[n]},all={.s=&s,.dir=s.queue[n]};
         if(repair)rc=ns_walk(&all,1,NULL);

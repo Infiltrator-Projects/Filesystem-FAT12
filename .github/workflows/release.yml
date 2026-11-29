@@ -1,7 +1,7 @@
 name: Qualify and publish independent FAT12 module
 on:
   push:
-    branches: [main]
+    branches: [main, 'development/**']
   pull_request:
     branches: [main]
   workflow_dispatch:
