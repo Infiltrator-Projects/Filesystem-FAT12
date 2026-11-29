@@ -721,6 +721,36 @@ static void deleted_suite(Image *i,unsigned width,const IfsFsModuleApiV2 *api)
     puts("INDEPENDENT DELETED FILE RECOVERY PASS");
 }
 
+
+/* Reject ENOSPC before even extending a gap. A failed path/handle growth
+ * cannot consume free space or alter the original file bytes. */
+static void capacity_suite(Image *i,unsigned width)
+{
+    IfsFsHostRuntimeV2 h=host(i);void *v=NULL,*f=NULL;
+    IfsFsVolumeInfoV2 info={.structure_bytes=sizeof info};
+    OK(vol->format(&h,width,NULL,0));OK(fs->mount(&h,&v,&info));
+    OK(fs->create(v,"/LIMIT.BIN",IFS_FS_ENTRY_FILE));
+    OK(fs->write(v,"/LIMIT.BIN",0,"keep",4));
+    OK(vol->query(v,&info));uint64_t free=info.free_bytes;
+    uint64_t impossible=free+2u*info.block_bytes;
+    REQUIRE(impossible<UINT32_MAX);
+    unsigned writes=i->writes;
+    REQUIRE(fs->write(v,"/LIMIT.BIN",impossible,"x",1)==IFS_FS_NO_SPACE);
+    REQUIRE(fs->truncate(v,"/LIMIT.BIN",impossible)==IFS_FS_NO_SPACE);
+    REQUIRE(i->writes==writes);
+    OK(handles->open(v,"/LIMIT.BIN",IFS_FS_OPEN_READ|IFS_FS_OPEN_WRITE,&f));
+    writes=i->writes;uint32_t got=99;
+    REQUIRE(handles->pwrite(v,f,impossible,"x",1,&got)==IFS_FS_NO_SPACE && !got);
+    REQUIRE(handles->resize(v,f,impossible)==IFS_FS_NO_SPACE);
+    REQUIRE(i->writes==writes);
+    OK(handles->close(v,f));OK(vol->query(v,&info));REQUIRE(info.free_bytes==free);
+    char name[32],buf[4];IfsFsEntryV2 e={.structure_bytes=sizeof e,.name=name,.name_capacity=sizeof name};
+    OK(fs->stat(v,"/LIMIT.BIN",&e));REQUIRE(e.size_bytes==4);
+    OK(fs->read(v,"/LIMIT.BIN",0,buf,4));REQUIRE(!memcmp(buf,"keep",4));
+    uint64_t errors=99;OK(vol->check(v,0,&errors));REQUIRE(!errors);
+    OK(fs->unmount(v));puts("INDEPENDENT NO-SPACE PREFLIGHT PASS");
+}
+
 int main(int argc,char **argv)
 {
     REQUIRE(argc==3 || argc==5);
@@ -736,7 +766,7 @@ int main(int argc,char **argv)
     Image i={.bytes=width==12u?1440u*1024u:16u*1024u*1024u,.sector=512};
     i.p=calloc(1,i.bytes);REQUIRE(i.p);
     int rc=0;
-    if(argc==3){model_suite(&i,width);multi_volume_suite(width,i.bytes);deleted_suite(&i,width,api);maintenance_suite(&i,width,api);boot_state_suite(&i,width);boundary_suite(width);options_suite(&i,width,api);dos1_suite(width);}
+    if(argc==3){model_suite(&i,width);capacity_suite(&i,width);multi_volume_suite(width,i.bytes);deleted_suite(&i,width,api);maintenance_suite(&i,width,api);boot_state_suite(&i,width);boundary_suite(width);options_suite(&i,width,api);dos1_suite(width);}
     else if(!strcmp(argv[3],"namespace-audit"))rc=namespace_audit(&i,width,argv[4]);
     else {REQUIRE(!strcmp(argv[3],"native") || !strcmp(argv[3],"foreign"));exchange(&i,width,argv[3],argv[4]);}
     free(i.p);REQUIRE(!dlclose(lib));return rc;

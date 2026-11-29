@@ -285,6 +285,24 @@ static int file_read(const char *path,uint32_t offset,void *buffer,uint32_t n)
  * free run exists. Mode zero never allocates or exposes old disk data.
  * Actual growth still goes through the native zero-filling seek/write
  * path. A lack of a contiguous run is not a failure on fragmented media. */
+/* Reject impossible growth before allocating a gap or changing the
+ * existing payload. The engine's free-cluster count is maintained by its
+ * allocator and this check runs under the exclusive provider gate. */
+static int growth_capacity(FIL *file,FSIZE_t end)
+{
+    if(end<=f_size(file))return IFS_FS_OK;
+    uint64_t unit=(uint64_t)volume.csize*device.sector_bytes;
+    if(!unit)return IFS_FS_CORRUPT;
+    uint64_t old=((uint64_t)f_size(file)+unit-1u)/unit;
+    uint64_t need=((uint64_t)end+unit-1u)/unit;
+    if(need<=old)return IFS_FS_OK;
+    DWORD free_clusters=0;FATFS *fs=NULL;
+    FRESULT fr=f_getfree("0:",&free_clusters,&fs);
+    if(fr!=FR_OK)return fat_status(fr);
+    if(fs!=&volume)return IFS_FS_CORRUPT;
+    return need-old>free_clusters?IFS_FS_NO_SPACE:IFS_FS_OK;
+}
+
 static FRESULT prefer_contiguous(FIL *f,FSIZE_t end)
 {
     uint32_t unit=(uint32_t)volume.csize*device.sector_bytes;
@@ -305,7 +323,8 @@ static int file_write(const char *path,uint32_t offset,const void *buffer,uint32
     if(!n)return fat_status(f_close(&f));
     /* A full volume can clip a successful seek or short-write. Report
      * exhaustion distinctly and never write at a clipped file offset. */
-    int rc=fat_status(prefer_contiguous(&f,(FSIZE_t)offset+n));
+    int rc=growth_capacity(&f,(FSIZE_t)offset+n);
+    if(rc==IFS_FS_OK)rc=fat_status(prefer_contiguous(&f,(FSIZE_t)offset+n));
     if(rc==IFS_FS_OK)rc=fat_status(f_lseek(&f,(FSIZE_t)offset));
     if (rc==IFS_FS_OK && f_tell(&f)!=(FSIZE_t)offset)
         rc=IFS_FS_NO_SPACE;
@@ -327,7 +346,8 @@ static int file_truncate(const char *path,uint32_t bytes)
     if (!selected || !path) return IFS_FS_INVALID;
     FRESULT result=f_open(&f,path,FA_WRITE|FA_OPEN_EXISTING);
     if (result!=FR_OK) return fat_status(result);
-    int rc=fat_status(prefer_contiguous(&f,(FSIZE_t)bytes));
+    int rc=growth_capacity(&f,(FSIZE_t)bytes);
+    if(rc==IFS_FS_OK)rc=fat_status(prefer_contiguous(&f,(FSIZE_t)bytes));
     if(rc==IFS_FS_OK)rc=fat_status(f_lseek(&f,(FSIZE_t)bytes));
     if (rc==IFS_FS_OK && f_tell(&f)!=(FSIZE_t)bytes) rc=IFS_FS_NO_SPACE;
     if (rc==IFS_FS_OK) rc=fat_status(f_truncate(&f));
