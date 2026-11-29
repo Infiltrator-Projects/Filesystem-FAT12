@@ -148,7 +148,6 @@ static int fj_walk_directories(const IfsFsHostRuntimeV2 *h,const IfsClassicFatVo
      * after an end marker for allocation validation (not entry parsing). */
     for(;;){
         int ended=0;
-        uint32_t first=cluster;
         do {
             uint32_t base,nsectors;
             if(!cluster){base=root;nsectors=data-root;}
@@ -186,9 +185,9 @@ static int fj_walk_directories(const IfsFsHostRuntimeV2 *h,const IfsClassicFatVo
             uint32_t next=fj_u16(fat+at);
             next=(cluster&1u)?next>>4:next&0xfffu;
             if(next>=0xff8u)break;
+            if(next<2u || next>=limit || next>=0xff0u){rc=IFS_FS_CORRUPT;goto done;}
             cluster=next;
         }while(1);
-        (void)first;
         if(head==count)break;
         cluster=queue[head++];
     }
