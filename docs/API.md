@@ -85,3 +85,5 @@ Common V2 VOLUME.resize changes the managed BPB length within the authenticated 
 ### Format-time media qualification
 
 FORMAT_PROFILE.get_choice advertises IFS_FS_FORMAT_SCAN_BAD_UNITS. When explicitly requested, VOLUME.format reads every allocation unit of the previewed native geometry, retries failed reads once and records confirmed unreadable clusters. Cancellation during the scan leaves the original media untouched. The new boot sector is withheld while the freshly created FAT copies are marked and verified; only then is the BPB published. The operation does not assume physical power-loss atomicity. Unknown format flags are rejected.
+
+The Common V2 handle append suffix resolves EOF and writes under the provider operation gate, using native capacity preflight, durable sync and actual partial-write accounting. It does not emulate append using separate consumer stat/write operations.

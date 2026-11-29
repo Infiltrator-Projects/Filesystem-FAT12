@@ -2249,7 +2249,7 @@ static const IfsFsGroupHeaderV2 *common_v2_query(
 {
     if (minimum>IFS_FS_GROUP_ABI_V2 || maximum<IFS_FS_GROUP_ABI_V2)
         return NULL;
-    if (id==IFS_FS_GROUP_HANDLES) return &fat_handles_ops.header;
+    if (id==IFS_FS_GROUP_HANDLES) return &fat_handles_ops.handles.header;
     if (id==IFS_FS_GROUP_METADATA) return &fat_metadata_ops.header;
     if (id==IFS_FS_GROUP_CORE) return &common_v2_core.header;
     if (id==IFS_FS_GROUP_VOLUME) return &common_v2_volume.inodes.names.identity.media.volume.header;

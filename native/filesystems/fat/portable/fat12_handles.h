@@ -205,6 +205,22 @@ static int fh_write(void *v,void *token,uint64_t off,const void *buf,uint32_t le
     if(synced!=FR_OK){common_session.mutation_fault=1;return fat_status(synced);}
     return fr==FR_OK && actual<len?IFS_FS_NO_SPACE:fat_status(fr);
 }
+/* Resolve EOF under the same operation gate as the durable write. No
+ * externally observable stat/write race, and retain partial byte counts. */
+static int fh_append(void *v,void *token,const void *buf,uint32_t len,
+                     uint64_t *offset,uint32_t *written)
+{
+    if(offset)*offset=0u;
+    if(written)*written=0u;
+    if(!offset || !written || (!buf && len))return IFS_FS_INVALID;
+    FatHandle *h=fh_lookup(v,token,0);
+    if(!h || !common_session_valid(v))return IFS_FS_INVALID;
+    if(!(h->flags&IFS_FS_OPEN_WRITE) || !common_handle_writable())return IFS_FS_ACCESS;
+    uint64_t eof=f_size(&h->native.file);
+    int rc=fh_write(v,token,eof,buf,len,written);
+    if(rc==IFS_FS_OK || *written)*offset=eof;
+    return rc;
+}
 static int fh_resize(void *v,void *token,uint64_t size)
 {
     FatHandle *h=fh_lookup(v,token,0);
@@ -280,16 +296,18 @@ FH_GUARD(fh_open,(void *v,const char *p,uint32_t f,void **h),fh_open(v,p,f,h))
 FH_GUARD(fh_close,(void *v,void *h),fh_close(v,h))
 FH_GUARD(fh_read,(void *v,void *h,uint64_t o,void *b,uint32_t n,uint32_t *g),fh_read(v,h,o,b,n,g))
 FH_GUARD(fh_write,(void *v,void *h,uint64_t o,const void *b,uint32_t n,uint32_t *g),fh_write(v,h,o,b,n,g))
+FH_GUARD(fh_append,(void *v,void *h,const void *b,uint32_t n,uint64_t *o,uint32_t *g),fh_append(v,h,b,n,o,g))
 FH_GUARD(fh_resize,(void *v,void *h,uint64_t n),fh_resize(v,h,n))
 FH_GUARD(fh_sync,(void *v,void *h,uint32_t f),fh_sync(v,h,f))
 FH_GUARD(fh_open_dir,(void *v,const char *p,void **h),fh_open_dir(v,p,h))
 FH_GUARD(fh_next_dir,(void *v,void *h,IfsFsEntryV2 *e),fh_next_dir(v,h,e))
 FH_GUARD(fh_close_dir,(void *v,void *h),fh_close_dir(v,h))
 #undef FH_GUARD
-static const IfsFsHandlesV2 fat_handles_ops={
-    .header={IFS_FS_GROUP_ABI_V2,sizeof(IfsFsHandlesV2),IFS_FS_GROUP_HANDLES,0u,IFS_FS_HANDLE_ALL},
+static const IfsFsHandleAppendOpsV2 fat_handles_ops={
+    .handles={.header={IFS_FS_GROUP_ABI_V2,sizeof(IfsFsHandleAppendOpsV2),IFS_FS_GROUP_HANDLES,0u,IFS_FS_HANDLE_ALL},
     .open=guarded_fh_open,.close=guarded_fh_close,
     .pread=guarded_fh_read,.pwrite=guarded_fh_write,.resize=guarded_fh_resize,.sync=guarded_fh_sync,
-    .open_dir=guarded_fh_open_dir,.next_dir=guarded_fh_next_dir,.close_dir=guarded_fh_close_dir
+    .open_dir=guarded_fh_open_dir,.next_dir=guarded_fh_next_dir,.close_dir=guarded_fh_close_dir},
+    .append_abi=IFS_FS_GROUP_ABI_V2,.append=guarded_fh_append
 };
 #endif
