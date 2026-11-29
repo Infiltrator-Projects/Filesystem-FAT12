@@ -387,9 +387,12 @@ static void exchange(const char *mode,const char *path){
     IfsFsHostRuntimeV2 h=host(&d,0);
     if(!strcmp(mode,"produce"))OK(vol->format(&h,width,"NATIVE",0));
     void *v=mount_disk(&h);
-    if(!strcmp(mode,"repair")){
-        uint64_t errors=0,repairs=0;OK(vol->check(v,0,&errors));REQUIRE(errors>0);
-        OK(vol->repair(v,0,&repairs));REQUIRE(repairs>0);OK(core->unmount(v));
+    if(!strcmp(mode,"repair")||!strcmp(mode,"recheck")){
+        int damaged=!strcmp(mode,"repair");
+        uint64_t errors=0,repairs=0,writes=d.writes;
+        OK(vol->check(v,0,&errors));REQUIRE(d.writes==writes);
+        REQUIRE(damaged?errors>0:errors==0);
+        OK(vol->repair(v,0,&repairs));REQUIRE(damaged?repairs>0:repairs==0);OK(core->unmount(v));
         v=mount_disk(&h);clean(v);OK(core->unmount(v));save_image(&d,path);free(d.data);return;
     }
     uint8_t data[4099];pattern(data,sizeof data,7);
@@ -402,7 +405,7 @@ int main(int argc,char **argv){
     REQUIRE(argc==3||argc==5);width=(unsigned)strtoul(argv[2],NULL,10);REQUIRE(width==12||width==16);
     void *lib=dlopen(argv[1],RTLD_NOW|RTLD_LOCAL);if(!lib){fprintf(stderr,"%s\n",dlerror());return 1;}
     require_abi(lib);
-    if(argc==5){REQUIRE(!strcmp(argv[3],"produce")||!strcmp(argv[3],"consume")||!strcmp(argv[3],"repair"));exchange(argv[3],argv[4]);}
+    if(argc==5){REQUIRE(!strcmp(argv[3],"produce")||!strcmp(argv[3],"consume")||!strcmp(argv[3],"repair")||!strcmp(argv[3],"recheck"));exchange(argv[3],argv[4]);}
     else{
         lifecycle(512,width==12?1474560u:16777216u);
         lifecycle(4096,width==12?8388608u:67108864u);

@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Independent on-media checks; dosfstools/mtools are never product dependencies."""
+"""Canonical exchange and independently generated damaged FAT media."""
+import hashlib
 import pathlib
+import re
 import struct
 import subprocess
 import sys
 import tempfile
-import hashlib
+from collections import Counter
 
 module = pathlib.Path(sys.argv[1]).resolve()
 width = int(sys.argv[2])
@@ -17,10 +19,13 @@ size = 1474560 if width == 12 else 16777216
 def run(*args):
     subprocess.run([str(x) for x in args], check=True)
 
+def digest(path):
+    return hashlib.sha256(path.read_bytes()).digest()
+
 def fsck(path):
-    old = hashlib.sha256(path.read_bytes()).digest()
+    before = digest(path)
     run("fsck.fat", "-n", path)
-    assert old == hashlib.sha256(path.read_bytes()).digest(), "read-only oracle modified media"
+    assert before == digest(path), "read-only oracle modified media"
 
 def format_image(path):
     with path.open("wb") as f:
@@ -29,6 +34,122 @@ def format_image(path):
 
 def provider(action, path):
     run(exe, module, width, action, path)
+
+def u16(data, at):
+    return struct.unpack_from("<H", data, at)[0]
+
+def u32(data, at):
+    return struct.unpack_from("<I", data, at)[0]
+
+class Image:
+    """Independent minimal root and allocation reader, not provider code."""
+    def __init__(self, data):
+        self.data = data
+        self.bps = u16(data, 11)
+        self.unit = self.bps * data[13]
+        self.fat = u16(data, 14) * self.bps
+        self.fat_length = u16(data, 22) * self.bps
+        self.root = self.fat + data[16] * self.fat_length
+        self.entries = u16(data, 17)
+        self.start = self.root + ((self.entries*32+self.bps-1)//self.bps)*self.bps
+
+    def slots(self):
+        return range(self.root, self.root + self.entries*32, 32)
+
+    def entry(self, name):
+        return next(at for at in self.slots() if self.data[at:at+11] == name)
+
+    def cluster(self, at):
+        return u16(self.data, at+26)
+
+    def physical(self, cluster):
+        assert cluster >= 2
+        return self.start + (cluster-2)*self.unit
+
+    def next(self, cluster):
+        if width == 16:
+            return u16(self.data, self.fat+cluster*2)
+        value = u16(self.data, self.fat+cluster+cluster//2)
+        return value >> 4 if cluster & 1 else value & 4095
+
+    def regular_payloads(self):
+        result = Counter()
+        for at in self.slots():
+            if self.data[at] == 0:
+                break
+            if self.data[at] == 0xe5 or self.data[at+11] & 0x18:
+                continue
+            remaining = u32(self.data, at+28)
+            cluster = self.cluster(at)
+            seen = set()
+            content = bytearray()
+            while remaining:
+                assert cluster >= 2 and cluster not in seen
+                seen.add(cluster)
+                physical = self.physical(cluster)
+                assert physical + self.unit <= len(self.data)
+                length = min(remaining, self.unit)
+                content.extend(self.data[physical:physical+length])
+                remaining -= length
+                if remaining:
+                    cluster = self.next(cluster)
+            result[hashlib.sha256(content).digest()] += 1
+        return result
+
+    def change(self, damage):
+        data = self.data
+        short = self.entry(b"SHORT   BIN")
+        other = self.entry(b"OTHER   BIN")
+        directory = self.entry(b"DIR        ")
+        label = next(at for at in self.slots() if data[at+11] == 8)
+        lfn = [at for at in self.slots() if data[at+11] == 15]
+        assert len(lfn) >= 2
+        if damage == "primary-header":
+            data[self.fat] = 0
+        elif damage == "directory-size":
+            struct.pack_into("<I", data, directory+28, 123)
+        elif damage == "lfn-reserved":
+            data[lfn[0]+12] = 1
+        elif damage == "lfn-start-cluster":
+            struct.pack_into("<H", data, lfn[0]+26, 2)
+        elif damage == "lfn-checksum":
+            for at in lfn:
+                data[at+13] ^= 0x80
+        elif damage == "orphan-lfn":
+            end = next(at for at in self.slots() if not data[at])
+            data[end:end+32] = data[lfn[0]:lfn[0]+32]
+        elif damage == "duplicate-short":
+            data[other:other+11] = data[short:short+11]
+        elif damage == "illegal-short":
+            data[short] = ord("*")
+        elif damage == "wrong-dot":
+            struct.pack_into("<H", data, self.physical(self.cluster(directory))+26, 0)
+        elif damage == "wrong-dotdot":
+            struct.pack_into("<H", data, self.physical(self.cluster(directory))+32+26, self.cluster(directory))
+        elif damage == "label-conflict":
+            data[43:54] = b"CONFLICT   "
+        elif damage == "missing-label":
+            data[label] = 0xe5
+        elif damage == "invalid-label":
+            data[label] = ord("*")
+        else:
+            raise AssertionError(damage)
+
+DIAGNOSTICS = {
+    "primary-header": r"FATs differ|FAT.*(?:corrupt|invalid|media)",
+    "directory-size": r"non-zero size",
+    "lfn-reserved": r"Reserved field",
+    "lfn-start-cluster": r"Start cluster field",
+    "lfn-checksum": r"checksum.*(?:wrong|invalid)|wrong checksum",
+    "orphan-lfn": r"orphaned|unfinished long file|long filename fragment",
+    "duplicate-short": r"Duplicate directory entry",
+    "illegal-short": r"Bad short file name",
+    "wrong-dot": r"Invalid '\.' entry|Expected a valid '\.' entry",
+    "wrong-dotdot": r"Invalid '\.\.' entry|Expected a valid '\.\.' entry",
+    "label-conflict": r"label.*root directory.*label.*boot sector.*different",
+    "missing-label": r"no volume label in root directory",
+    "invalid-label": r"Volume label.*not valid",
+}
 
 with tempfile.TemporaryDirectory(prefix="fat-qualification-") as td:
     root = pathlib.Path(td)
@@ -47,45 +168,36 @@ with tempfile.TemporaryDirectory(prefix="fat-qualification-") as td:
             run("mcopy", "-i", image, "::/Native long name.bin", output)
             assert output.read_bytes() == payload
     elif mode == "corruption":
-        for damage in ("primary-header", "directory-size", "lfn-reserved"):
+        short_source = root / "short.bin"
+        short_source.write_bytes(b"short file payload"*93)
+        other_source = root / "other.bin"
+        other_source.write_bytes(b"another file payload"*103)
+        for damage, expected in DIAGNOSTICS.items():
             image = root / (damage + ".img")
             format_image(image)
             run("mmd", "-i", image, "::/DIR")
             run("mcopy", "-i", image, source, "::/Foreign long name.bin")
+            run("mcopy", "-i", image, short_source, "::/SHORT.BIN")
+            run("mcopy", "-i", image, other_source, "::/OTHER.BIN")
             data = bytearray(image.read_bytes())
-            bps = struct.unpack_from("<H", data, 11)[0]
-            reserved = struct.unpack_from("<H", data, 14)[0]
-            copies = data[16]
-            fatlen = struct.unpack_from("<H", data, 22)[0]
-            root_at = (reserved + copies * fatlen) * bps
-            roots = struct.unpack_from("<H", data, 17)[0]
-            if damage == "primary-header":
-                data[reserved*bps] = 0
-            else:
-                found = False
-                for at in range(root_at, root_at+roots*32, 32):
-                    if damage == "directory-size" and data[at:at+11] == b"DIR        ":
-                        struct.pack_into("<I", data, at+28, 123)
-                        found = True
-                        break
-                    if damage == "lfn-reserved" and data[at+11] == 0x0f:
-                        data[at+12] = 1
-                        found = True
-                        break
-                assert found, damage
+            model = Image(data)
+            original_payloads = model.regular_payloads()
+            assert sum(original_payloads.values()) == 3
+            model.change(damage)
             image.write_bytes(data)
-            before = hashlib.sha256(data).digest()
+            before = digest(image)
             result = subprocess.run(["fsck.fat", "-n", image], capture_output=True, text=True)
-            print(result.stdout, result.stderr)
-            assert result.returncode in (0, 1)
             diagnostics = result.stdout + result.stderr
-            expected = {"primary-header": ("FATs differ", "FAT"), "directory-size": ("non-zero size",), "lfn-reserved": ("Reserved field",)}
-            assert any(s in diagnostics for s in expected[damage]), diagnostics
-            assert hashlib.sha256(image.read_bytes()).digest() == before
+            print(damage, diagnostics, flush=True)
+            assert result.returncode in (0, 1)
+            assert re.search(expected, diagnostics, re.IGNORECASE), diagnostics
+            assert digest(image) == before, "oracle modified damaged image"
             provider("repair", image)
             fsck(image)
-            output = root / (damage + ".bin")
-            run("mcopy", "-i", image, "::/Foreign long name.bin", output)
-            assert output.read_bytes() == payload
+            assert Image(bytearray(image.read_bytes())).regular_payloads() == original_payloads, damage
+            # Clean repair is idempotent with respect to namespace/allocation.
+            provider("recheck", image)
+            fsck(image)
+            assert Image(bytearray(image.read_bytes())).regular_payloads() == original_payloads, damage
     else:
         raise SystemExit("unknown qualification mode")
