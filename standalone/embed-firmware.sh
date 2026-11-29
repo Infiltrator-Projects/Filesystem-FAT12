@@ -8,7 +8,11 @@ module=$(realpath "${1:?hosted module required}")
 [[ $(basename "$module") == FAT12.so && -f "$module" && ! -L "$module" ]]
 bash "$root/standalone/prepare-common.sh"
 common="$root/src/infiltratr-common/include"
-test "$(git hash-object "$common/infiltratr/filesystem_module_v2.h")" = 90730b68a53ecf6a6e304c789501f29c17c728c7
+# The one dependency pin is authoritative for every header and profile.
+# Compare against that exact Git object, not a stale duplicated hash.
+pin=$(cat "$root/standalone/COMMON_REVISION")
+expected=$(git -C "$root/src/infiltratr-common" rev-parse "$pin:include/infiltratr/filesystem_module_v2.h")
+test "$(git hash-object "$common/infiltratr/filesystem_module_v2.h")" = "$expected"
 work=$(mktemp -d "$(dirname "$module")/.firmware-XXXXXX")
 trap 'rm -rf -- "$work"' EXIT
 cmake -S "$root/module/firmware" -B "$work/build" -DCOMMON_INCLUDE_DIR="$common"
