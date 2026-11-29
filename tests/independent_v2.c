@@ -433,7 +433,22 @@ static void dos1_suite(unsigned width)
         unsigned writes=i.writes;
         OK(fs->mount(&h,&v,&info));OK(fs->read(v,"/NEW.TXT",0,b,3));REQUIRE(!memcmp(b,"NEW",3));
         OK(fs->unmount(v));REQUIRE(i.writes==writes && !memcmp(i.p,boot,512));
-        i.p[512]^=1;REQUIRE(fs->probe(&h,&variant)==IFS_FS_NOT_FOUND);
+        i.p[512]^=1;
+        OK(fs->probe(&h,&variant));REQUIRE(variant==12u);
+        writes=i.writes;OK(fs->mount(&h,&v,&info));
+        OK(vol->check(v,0,&errors));REQUIRE(errors);
+        REQUIRE(fs->read(v,"/ORIGINAL.TXT",0,b,3)!=IFS_FS_OK);
+        uint64_t repaired=99;REQUIRE(vol->repair(v,0,&repaired)==IFS_FS_ACCESS);
+        OK(fs->unmount(v));REQUIRE(i.writes==writes && !memcmp(i.p,boot,512));
+        h=host(&i);OK(fs->mount(&h,&v,&info));
+        OK(vol->repair(v,0,&repaired));REQUIRE(repaired);
+        OK(vol->check(v,0,&errors));REQUIRE(!errors);
+        OK(fs->unmount(v));OK(fs->mount(&h,&v,&info));
+        OK(fs->read(v,"/ORIGINAL.TXT",0,b,3));REQUIRE(!memcmp(b,"DOS",3));
+        OK(fs->read(v,"/NEW.TXT",0,b,3));REQUIRE(!memcmp(b,"NEW",3));
+        OK(fs->unmount(v));REQUIRE(!memcmp(i.p,boot,512));
+        i.p[512]^=1;i.p[(1u+layouts[n].fat)*512u]^=1;
+        REQUIRE(fs->probe(&h,&variant)==IFS_FS_NOT_FOUND);
         free(i.p);
     }
     puts("ALL FOUR DOS 1.x BPB-LESS FLOPPY GEOMETRIES PASS");

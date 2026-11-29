@@ -940,8 +940,17 @@ static int primary_header_status(const IfsFsHostRuntimeV2 *h,const IfsClassicFat
     int rc=ifs_fs_host_read_bytes_v2(h,0,boot,sizeof boot);if(rc!=IFS_FS_OK)return rc;
     rc=ifs_fs_host_read_bytes_v2(h,g->fat_offset,raw,sizeof raw);if(rc!=IFS_FS_OK)return rc;
 #if IFS_FATFS_ONLY == 12
-    if(!fj_u16(boot+11)){*bad=0;return IFS_FS_OK;} /* strict DOS 1.x probe */
-    *bad=raw[0]!=boot[21] || (raw[1]&15u)!=15u ||
+    uint8_t media=boot[21];
+    if(!fj_u16(boot+11)){
+        switch(g->total_sectors){
+        case 320u:media=0xfeu;break;
+        case 360u:media=0xfcu;break;
+        case 640u:media=0xffu;break;
+        case 720u:media=0xfdu;break;
+        default:return IFS_FS_CORRUPT;
+        }
+    }
+    *bad=raw[0]!=media || (raw[1]&15u)!=15u ||
          (((unsigned)raw[1]>>4)|((unsigned)raw[2]<<4))<0xff8u;
 #else
     *bad=raw[0]!=boot[21] || raw[1]!=0xffu || (fj_u16(raw+2)|0xc000u)<0xfff8u;

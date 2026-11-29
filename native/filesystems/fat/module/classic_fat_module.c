@@ -43,7 +43,7 @@ static int bounded_read(const IfsClassicFatIo *io, uint64_t offset,
 
 /* DOS 1.x predates the BIOS parameter block. Recognize only the four
  * historical floppy sizes, a real bootstrap jump, a zero DOS 2.x BPB
- * and the expected media/reserved entries in both allocation tables.
+ * and the expected media/reserved entries in at least one allocation table.
  * No geometry inference for arbitrary or partially corrupted BPBs. */
 int ifs_classic_fat_probe_dos1(const IfsClassicFatIo *io,IfsClassicFatVolume *v)
 {
@@ -58,11 +58,13 @@ int ifs_classic_fat_probe_dos1(const IfsClassicFatIo *io,IfsClassicFatVolume *v)
     for(unsigned j=11u;j<28u;++j)if(boot[j])return -1;
     for(unsigned j=0;j<sizeof layouts/sizeof layouts[0];++j){
         if(io->device_bytes!=(uint64_t)layouts[j].sectors*512u)continue;
+        unsigned valid=0;
         for(unsigned k=0;k<2u;++k){
-            if(bounded_read(io,(uint64_t)(1u+k*layouts[j].fat)*512u,first,sizeof first) ||
-               first[0]!=layouts[j].media || (first[1]&15u)!=15u ||
-               (((unsigned)first[1]>>4)|((unsigned)first[2]<<4))<0xff8u)return -1;
+            if(bounded_read(io,(uint64_t)(1u+k*layouts[j].fat)*512u,first,sizeof first))return -1;
+            if(first[0]==layouts[j].media && (first[1]&15u)==15u &&
+               (((unsigned)first[1]>>4)|((unsigned)first[2]<<4))>=0xff8u)++valid;
         }
+        if(!valid)return -1;
         const uint32_t root=1u+2u*layouts[j].fat;
         const uint32_t data=root+layouts[j].roots/16u;
         IfsClassicFatVolume g={0};
@@ -355,9 +357,15 @@ int ifs_classic_fat_repair_mirrors(
     if(bounded_read(io,0,boot,sizeof boot)!=0)return -1;
     uint8_t expected_media=boot[21];
     if(!le16(boot+11)){
-        /* DOS 1.x media type is encoded in FAT[0], not boot code. */
-        if(bounded_read(io,volume->fat_offset,first,1u)!=0)return -1;
-        expected_media=first[0];
+        /* A validated fixed-size geometry establishes the historical
+         * media descriptor, even when the primary FAT header is damaged. */
+        switch(volume->total_sectors){
+        case 320u: expected_media=0xfeu;break;
+        case 360u: expected_media=0xfcu;break;
+        case 640u: expected_media=0xffu;break;
+        case 720u: expected_media=0xfdu;break;
+        default:return -1;
+        }
     }
     uint64_t authority=0u;
     for(uint32_t copy=0u;copy<volume->fat_copies;++copy){
