@@ -449,6 +449,63 @@ done:
     return rc;
 }
 
+/* Corrupt the native FAT directly, not through the provider's writer.
+ * Repair must restore a cyclic chain and clamp an impossible size to
+ * its actual allocated capacity, without changing its original payload. */
+static int chain_repair_regression(const IfsFsModuleApiV2 *api,IfsFsHostRuntimeV2 *io,Disk *disk)
+{
+    const IfsFsCoreOpsV2 *fs=(const void*)ifs_fs_group_v2(api,IFS_FS_GROUP_CORE);
+    const IfsFsVolumeOpsV2 *vol=(const void*)ifs_fs_group_v2(api,IFS_FS_GROUP_VOLUME);
+    IfsFsVolumeInfoV2 info={.structure_bytes=sizeof info};
+    void *v=NULL;uint8_t *payload=NULL,*fat=NULL;int rc=1;
+    uint8_t boot[512],entry[32];
+    if(vol->format(io,12u,NULL,0u)!=IFS_FS_OK || fs->mount(io,&v,&info)!=IFS_FS_OK)goto done;
+    uint32_t unit=info.block_bytes;
+    if(!unit || unit>65536u)goto done;
+    payload=malloc(unit*2u);if(!payload)goto done;
+    memset(payload,0x5a,unit*2u);
+    if(fs->create(v,"/CYCLE.BIN",IFS_FS_ENTRY_FILE)!=IFS_FS_OK ||
+       fs->write(v,"/CYCLE.BIN",0u,payload,unit*2u)!=IFS_FS_OK ||
+       fs->unmount(v)!=IFS_FS_OK)goto done;
+    v=NULL;
+    if(pread(disk->fd,boot,512u,0)!=512)goto done;
+    uint32_t reserved=read16(boot+14),copies=boot[16],width=read16(boot+22)*512u;
+    uint64_t root=(uint64_t)reserved*512u+(uint64_t)copies*width;
+    if(!width || pread(disk->fd,entry,32u,(off_t)root)!=32 ||
+       memcmp(entry,"CYCLE   BIN",11u))goto done;
+    fat=malloc(width);if(!fat)goto done;
+    if(pread(disk->fd,fat,width,(off_t)reserved*512u)!=(ssize_t)width)goto done;
+    uint32_t first=read16(entry+26);
+    uint32_t at=first+first/2u;
+    uint32_t second=(first&1u)?read16(fat+at)>>4:read16(fat+at)&0xfffu;
+    at=second+second/2u;
+    if(second<2u || second>=0xff0u || at+1u>=width)goto done;
+    uint32_t pair=read16(fat+at);
+    pair=(second&1u)?(pair&15u)|(first<<4):(pair&0xf000u)|first;
+    fat[at]=(uint8_t)pair;fat[at+1u]=(uint8_t)(pair>>8);
+    uint32_t bad_size=unit*3u;
+    for(unsigned k=0;k<4u;++k)entry[28u+k]=(uint8_t)(bad_size>>(8u*k));
+    for(uint32_t copy=0;copy<copies;++copy)
+        if(pwrite(disk->fd,fat,width,(off_t)((uint64_t)reserved*512u+(uint64_t)copy*width))!=(ssize_t)width)goto done;
+    if(pwrite(disk->fd,entry,32u,(off_t)root)!=32 || fsync(disk->fd)!=0 ||
+       fs->mount(io,&v,&info)!=IFS_FS_OK)goto done;
+    uint64_t errors=0u,repaired=0u;
+    if(vol->check(v,0u,&errors)!=IFS_FS_OK || !errors ||
+       vol->repair(v,0u,&repaired)!=IFS_FS_OK || repaired<2u ||
+       vol->check(v,0u,&errors)!=IFS_FS_OK || errors)goto done;
+    char name[64];
+    IfsFsEntryV2 info_entry={.structure_bytes=sizeof info_entry,.name=name,.name_capacity=sizeof name};
+    if(fs->stat(v,"/CYCLE.BIN",&info_entry)!=IFS_FS_OK || info_entry.size_bytes!=unit*2u ||
+       fs->read(v,"/CYCLE.BIN",0u,payload,unit*2u)!=IFS_FS_OK)goto done;
+    for(uint32_t i=0;i<unit*2u;++i)if(payload[i]!=0x5au)goto done;
+    if(vol->repair(v,0u,&repaired)!=IFS_FS_OK || repaired)goto done;
+    rc=0;
+done:
+    free(fat);free(payload);
+    if(v && fs->unmount(v)!=IFS_FS_OK)rc=1;
+    return rc;
+}
+
 int main(int argc,char **argv)
 {
     const int floppy_only=argc==5 && strcmp(argv[4],"--floppy-only")==0;
@@ -848,6 +905,7 @@ int main(int argc,char **argv)
        fs->unmount(session)!=IFS_FS_OK || flush(&disk)!=0)
         return fail("enumerate/delete/final integrity");
 
+    if(chain_repair_regression(api,&io,&disk)!=0)return fail("native staged cyclic and short-chain repair");
     if(mirror_io_failure_regression(api,&io,&disk)!=0)return fail("native mirror write failure propagation");
     if(contiguous_regression(api,&io)!=0)return fail("native contiguous allocation hint");
     if(handles_regression(api,&io)!=0)return fail("native persistent Common V2 handles");

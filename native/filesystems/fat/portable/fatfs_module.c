@@ -1188,11 +1188,16 @@ static int common_v2_repair(void *volume, uint32_t flags, uint64_t *repaired)
     if (status == IFS_FS_OK) *repaired = count;
     return status;
 }
+static int fr_repair_chains(void *context,uint64_t *repaired);
 static int guarded_common_v2_repair(void *volume, uint32_t flags, uint64_t *repaired)
 {
     if (repaired) *repaired=0u;
     if (!v2_enter_operation()) return IFS_FS_BUSY;
-    return v2_leave_operation(common_v2_repair(volume,flags,repaired));
+    int rc=common_v2_repair(volume,flags,repaired);
+    if(!flags && repaired && common_session_valid(volume) && common_writable() &&
+       (rc==IFS_FS_CORRUPT || rc==IFS_FS_UNSUPPORTED))
+        rc=fr_repair_chains(volume,repaired);
+    return v2_leave_operation(rc);
 }
 
 static int v2_label(void *mounted, char *out, uint32_t capacity, uint32_t *bytes)
@@ -1547,6 +1552,7 @@ static const IfsFsAllocationOpsV2 common_allocation={
 };
 
 #include "fat12_relocation.h"
+#include "fat12_repair.h"
 static const IfsFsDefragOpsV2 common_v2_defrag={
     .header={IFS_FS_GROUP_ABI_V2,sizeof(IfsFsDefragOpsV2),
              IFS_FS_GROUP_DEFRAG,0u,IFS_FS_DEFRAG_ALL},
