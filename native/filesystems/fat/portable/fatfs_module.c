@@ -436,13 +436,17 @@ static int rename_directory_safe(const char *from,const char *to)
     char parent[4096];
     uint8_t sector[4096];
     unsigned length=0,last_separator=0,has_separator=0;
-    if (f_stat(from,&source_info)!=FR_OK) return 0;
-    if (!(source_info.fattrib & AM_DIR)) return 1;
-    if (f_opendir(&source_dir,from)!=FR_OK) return 0;
+    FRESULT fr=f_stat(from,&source_info);
+    if(fr!=FR_OK)return fat_status(fr);
+    if(!(source_info.fattrib & AM_DIR))return IFS_FS_OK;
+    fr=f_opendir(&source_dir,from);
+    if(fr!=FR_OK)return fat_status(fr);
     source_cluster=source_dir.obj.sclust;
-    if (f_closedir(&source_dir)!=FR_OK || source_cluster<2u) return 0;
+    fr=f_closedir(&source_dir);
+    if(fr!=FR_OK)return fat_status(fr);
+    if(source_cluster<2u || source_cluster>=volume.n_fatent)return IFS_FS_CORRUPT;
     while (to[length]) {
-        if (length+1u>=sizeof parent) return 0;
+        if (length+1u>=sizeof parent) return IFS_FS_INVALID;
         if (to[length]=='/' || to[length]=='\\') {
             last_separator=length;
             has_separator=1;
@@ -457,28 +461,31 @@ static int rename_directory_safe(const char *from,const char *to)
         /* A path without a separator is relative to volume zero's root. */
         parent[0]='/'; parent[1]='\0';
     }
-    if (f_opendir(&parent_dir,parent)!=FR_OK) return 0;
+    fr=f_opendir(&parent_dir,parent);
+    if(fr!=FR_OK)return fat_status(fr);
     parent_cluster=parent_dir.obj.sclust;
-    if (f_closedir(&parent_dir)!=FR_OK) return 0;
+    fr=f_closedir(&parent_dir);
+    if(fr!=FR_OK)return fat_status(fr);
     for(DWORD steps=0;parent_cluster!=0u && steps<volume.n_fatent;++steps) {
         LBA_t first_sector;
-        if(parent_cluster==source_cluster || parent_cluster<2u ||
-           parent_cluster>=volume.n_fatent) return 0;
+        if(parent_cluster==source_cluster)return IFS_FS_INVALID;
+        if(parent_cluster<2u || parent_cluster>=volume.n_fatent)return IFS_FS_CORRUPT;
         first_sector=volume.database+(LBA_t)(parent_cluster-2u)*volume.csize;
-        if(disk_read(0,sector,first_sector,1)!=RES_OK ||
-           sector[0]!='.' || sector[1]!=' ' || !(sector[11]&AM_DIR) ||
+        if(disk_read(0,sector,first_sector,1)!=RES_OK)return IFS_FS_IO_ERROR;
+        if(sector[0]!='.' || sector[1]!=' ' || !(sector[11]&AM_DIR) ||
            sector[32]!='.' || sector[33]!='.' || sector[34]!=' ' ||
            !(sector[43]&AM_DIR) || sector[20] || sector[21] ||
            sector[52] || sector[53] ||
            ((DWORD)sector[26] | (DWORD)sector[27]<<8)!=parent_cluster)
-            return 0;
+            return IFS_FS_CORRUPT;
         parent_cluster=(DWORD)sector[58] | (DWORD)sector[59]<<8;
     }
-    return parent_cluster==0u;
+    return parent_cluster==0u?IFS_FS_OK:IFS_FS_CORRUPT;
 }
 static int rename_path(const char *from,const char *to) {
-    return selected && from && to && rename_directory_safe(from,to) &&
-           f_rename(from,to)==FR_OK?0:-1;
+    if(!selected || !from || !to)return IFS_FS_INVALID;
+    int rc=rename_directory_safe(from,to);
+    return rc==IFS_FS_OK?fat_status(f_rename(from,to)):rc;
 }
 static void copy_name(char out[768],const char *in)
 {
@@ -1376,9 +1383,11 @@ static int common_rename(void *context, const char *old_path,
     if ((rc=common_path(old_path,old_p))!=IFS_FS_OK) return rc;
     if ((rc=common_path(new_path,new_p))!=IFS_FS_OK) return rc;
     if (!old_p[3] || !new_p[3]) return IFS_FS_INVALID;
+    common_read_failure=IFS_FS_OK;
     listing_reset();
-    return rename_path(old_p,new_p)==0 ?
-           IFS_FS_OK : IFS_FS_IO_ERROR;
+    rc=rename_path(old_p,new_p);
+    return rc!=IFS_FS_OK && common_read_failure!=IFS_FS_OK?
+        common_read_failure:rc;
 }
 static int guarded_common_rename(void *context, const char *old_path,
                          const char *new_path)
