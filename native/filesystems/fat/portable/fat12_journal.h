@@ -124,23 +124,141 @@ static int fj_select(const IfsFsHostRuntimeV2 *h,const IfsClassicFatVolume *g,
     if(!a || (b&&!fj_u32(out+12)&&fj_u32(other+12)))memcpy(out,other,sector);
     return IFS_FS_OK;
 }
-/* The first implementation relocates regular files in the fixed FAT12
- * root. Replay can target only corresponding sectors in both FAT copies
- * and at most one root-directory sector. Never replay into arbitrary
- * file data or reserved sectors. */
-static int fj_targets(const IfsClassicFatVolume *g,const FjPatch *p,uint32_t count)
+/* Traverse native directory allocation only, without interpreting file data
+ * as directory entries. Directory clusters are pinned by the relocator,
+ * so their links remain invariant even during interrupted checkpoints.
+ * Use a bounded queue and reject repeated/invalid directory links. */
+typedef int (*FjDirVisit)(void *,const uint8_t *,uint32_t,uint32_t);
+static int fj_walk_directories(const IfsFsHostRuntimeV2 *h,const IfsClassicFatVolume *g,
+                               const uint8_t *fat,FjDirVisit visit,void *context)
+{
+    const uint32_t limit=g->cluster_count+2u,sector=g->bytes_per_sector;
+    const uint32_t unit=g->cluster_bytes,per=unit/sector;
+    const uint32_t root=(uint32_t)(g->root_offset/sector);
+    const uint32_t data=(uint32_t)(g->data_offset/sector);
+    uint16_t *queue=h->allocate(h->context,(size_t)limit*sizeof(*queue));
+    uint8_t *seen=h->allocate(h->context,limit);
+    uint8_t buf[4096];
+    int rc=IFS_FS_NO_MEMORY;
+    if(!queue || !seen)goto done;
+    memset(seen,0,limit);
+    uint32_t count=0u,head=0u,cluster=0u;
+    /* Root is a synthetic directory with no FAT allocation. Subsequent
+     * iterations follow one queued subdirectory chain, including sectors
+     * after an end marker for allocation validation (not entry parsing). */
+    for(;;){
+        int ended=0;
+        uint32_t first=cluster;
+        do {
+            uint32_t base,nsectors;
+            if(!cluster){base=root;nsectors=data-root;}
+            else{
+                if(cluster<2u || cluster>=limit || cluster>=0xff0u || seen[cluster]){
+                    rc=IFS_FS_CORRUPT;goto done;
+                }
+                seen[cluster]=1u;
+                base=data+(cluster-2u)*per;nsectors=per;
+            }
+            for(uint32_t s=0u;s<nsectors && !ended;++s){
+                rc=fj_read(h,g,base+s,buf);if(rc!=IFS_FS_OK)goto done;
+                for(uint32_t off=0u;off<sector;off+=32u){
+                    if(!cluster && ((uint64_t)s*sector+off)/32u>=g->root_entries){
+                        ended=1;break;
+                    }
+                    const uint8_t *e=buf+off;
+                    if(!e[0]){ended=1;break;}
+                    if(e[0]==0xe5u || e[11]==0x0fu || (e[11]&0x08u))continue;
+                    if(e[11]&0x10u){
+                        if(e[0]=='.' && (e[1]==' ' || (e[1]=='.' && e[2]==' ')))continue;
+                        uint32_t child=fj_u16(e+26);
+                        if(fj_u16(e+20) || child<2u || child>=limit ||
+                           child>=0xff0u || count>=limit){
+                            rc=IFS_FS_CORRUPT;goto done;
+                        }
+                        queue[count++]=(uint16_t)child;
+                    }
+                    rc=visit(context,e,base+s,off);
+                    if(rc!=IFS_FS_OK)goto done;
+                }
+            }
+            if(!cluster)break;
+            uint32_t at=cluster+cluster/2u;
+            uint32_t next=fj_u16(fat+at);
+            next=(cluster&1u)?next>>4:next&0xfffu;
+            if(next>=0xff8u)break;
+            cluster=next;
+        }while(1);
+        (void)first;
+        if(head==count)break;
+        cluster=queue[head++];
+    }
+    rc=IFS_FS_OK;
+done:
+    if(seen)h->release(h->context,seen);
+    if(queue)h->release(h->context,queue);
+    return rc;
+}
+/* A directory post-image must modify only one regular file's starting
+ * cluster (or already equal its checkpointed sector). Never allow the
+ * journal to write arbitrary payload sectors. */
+typedef struct {uint32_t sector;int found;} FjDirTarget;
+static int fj_find_directory(void *context,const uint8_t *entry,uint32_t sector,uint32_t off)
+{
+    (void)entry;(void)off;
+    FjDirTarget *target=context;
+    if(sector==target->sector)target->found=1;
+    return IFS_FS_OK;
+}
+static int fj_validate_directory_patch(const IfsFsHostRuntimeV2 *h,
+                                       const IfsClassicFatVolume *g,const FjPatch *patch)
+{
+    uint8_t before[4096];
+    int rc=fj_read(h,g,patch->sector,before);
+    if(rc!=IFS_FS_OK)return rc;
+    const uint32_t sector=g->bytes_per_sector;
+    uint32_t changed=0u;
+    for(uint32_t off=0u;off<sector;off+=32u){
+        const uint8_t *a=before+off,*b=patch->data+off;
+        if(!memcmp(a,b,32u))continue;
+        if(++changed>1u || !a[0] || a[0]==0xe5u || (a[11]&0x18u) ||
+           a[11]==0x0fu || memcmp(a,b,26u) || memcmp(a+28u,b+28u,4u) ||
+           fj_u16(a+20) || fj_u16(b+26)<2u ||
+           fj_u16(b+26)>=g->cluster_count+2u)return IFS_FS_CORRUPT;
+    }
+    if(patch->sector<g->data_offset/sector)return IFS_FS_OK;
+    /* Read the current primary table. The directory links were pinned by
+     * the plan, so a partially checkpointed file move cannot change them. */
+    uint32_t bytes=(uint32_t)g->sectors_per_fat*sector;
+    uint32_t last=g->cluster_count+1u;
+    if(bytes>65536u || last+last/2u+2u>bytes)return IFS_FS_CORRUPT;
+    uint8_t *fat=h->allocate(h->context,bytes);
+    if(!fat)return IFS_FS_NO_MEMORY;
+    rc=ifs_fs_host_read_bytes_v2(h,g->fat_offset,fat,bytes);
+    FjDirTarget target={patch->sector,0};
+    if(rc==IFS_FS_OK)rc=fj_walk_directories(h,g,fat,fj_find_directory,&target);
+    h->release(h->context,fat);
+    return rc!=IFS_FS_OK?rc:(target.found?IFS_FS_OK:IFS_FS_CORRUPT);
+}
+/* A move changes corresponding FAT sectors and at most one verified
+ * directory sector (fixed root or a pinned native subdirectory). */
+static int fj_targets(const IfsFsHostRuntimeV2 *h,const IfsClassicFatVolume *g,
+                      const FjPatch *p,uint32_t count)
 {
     const uint32_t sector=g->bytes_per_sector;
     const uint32_t fat=(uint32_t)(g->fat_offset/sector),width=g->sectors_per_fat;
-    const uint32_t root=(uint32_t)(g->root_offset/sector),end=(uint32_t)(g->data_offset/sector);
+    const uint32_t root=(uint32_t)(g->root_offset/sector);
     uint32_t fats=0u,dirs=0u;
     if(!count || count>FJ_MAX_PATCH || FJ_RECORD+8u*count>sector ||
        root!=fat+2u*width)return IFS_FS_CORRUPT;
     for(uint32_t i=0u;i<count;++i){
         const uint32_t n=p[i].sector;
-        if(!p[i].data || n<fat || n>=end)return IFS_FS_CORRUPT;
+        if(!p[i].data || n<fat || n>=g->total_sectors)return IFS_FS_CORRUPT;
         for(uint32_t j=0u;j<i;++j)if(p[j].sector==n)return IFS_FS_CORRUPT;
-        if(n>=root){if(++dirs>1u)return IFS_FS_CORRUPT;continue;}
+        if(n>=root){
+            if(++dirs>1u)return IFS_FS_CORRUPT;
+            int rc=fj_validate_directory_patch(h,g,&p[i]);if(rc!=IFS_FS_OK)return rc;
+            continue;
+        }
         ++fats;
         const uint32_t twin=n<fat+width?n+width:n-width;
         int found=0;
@@ -177,7 +295,7 @@ static int fj_commit(const IfsFsHostRuntimeV2 *h,const IfsClassicFatVolume *g,
                      uint32_t identity,const FjPatch *p,uint32_t count)
 {
     if(!fj_writable(h,g))return IFS_FS_ACCESS;
-    int rc=fj_targets(g,p,count);if(rc!=IFS_FS_OK)return rc;
+    int rc=fj_targets(h,g,p,count);if(rc!=IFS_FS_OK)return rc;
     for(uint32_t i=0u;i<count;++i){
         rc=fj_write(h,g,FJ_FIRST_DATA+i,p[i].data);if(rc!=IFS_FS_OK)return rc;
     }
@@ -212,7 +330,7 @@ static int fj_mount(const IfsFsHostRuntimeV2 *h,const IfsClassicFatVolume *g,
         }
         patch[i]=(FjPatch){fj_u32(header+FJ_RECORD+i*8u),p};
     }
-    rc=fj_targets(g,patch,count);
+    rc=fj_targets(h,g,patch,count);
     if(rc==IFS_FS_OK)rc=fj_checkpoint(h,g,identity,patch,count);
     if(rc==IFS_FS_OK)*recovered=1u;
 done:

@@ -95,7 +95,7 @@ static int relocation_regression(const IfsFsModuleApiV2 *api,IfsFsHostRuntimeV2 
     const IfsFsCoreOpsV2 *fs=(const void*)ifs_fs_group_v2(api,IFS_FS_GROUP_CORE);
     const IfsFsVolumeOpsV2 *vol=(const void*)ifs_fs_group_v2(api,IFS_FS_GROUP_VOLUME);
     const IfsFsDefragOpsV2 *defrag=(const void*)ifs_fs_group_v2(api,IFS_FS_GROUP_DEFRAG);
-    const char *paths[]={"/RELOC-A.BIN","/RELOC-B.BIN"};
+    const char *paths[2];
     uint8_t *payload=NULL,*actual=NULL;
     IfsFsVolumeInfoV2 info={.structure_bytes=sizeof(info)};
     void *session=NULL,*plan=NULL;
@@ -105,6 +105,14 @@ static int relocation_regression(const IfsFsModuleApiV2 *api,IfsFsHostRuntimeV2 
         RELOC_CHECK(vol->format(io,12u,NULL,0u)==IFS_FS_OK);
         RELOC_CHECK(fs->mount(io,&session,&info)==IFS_FS_OK);
         const uint32_t unit=info.block_bytes;
+        if(pass){
+            RELOC_CHECK(fs->create(session,"/NEST",IFS_FS_ENTRY_DIRECTORY)==IFS_FS_OK);
+            RELOC_CHECK(fs->create(session,"/NEST/DEEP",IFS_FS_ENTRY_DIRECTORY)==IFS_FS_OK);
+            paths[0]="/NEST/DEEP/RELOC-A.BIN";
+            paths[1]="/NEST/DEEP/RELOC-B.BIN";
+        }else{
+            paths[0]="/RELOC-A.BIN";paths[1]="/RELOC-B.BIN";
+        }
         if(!payload)payload=malloc((size_t)unit*3u);
         if(!actual)actual=malloc(unit);
         RELOC_CHECK(payload && actual && unit>=512u && unit<=65536u);

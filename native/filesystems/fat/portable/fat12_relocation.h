@@ -7,15 +7,15 @@
  * both FAT copies and the root directory pointer through the native redo
  * journal. The standard FAT layout remains directly interoperable.
  *
- * This first qualified writer is bounded to journal-enabled, flat FAT12
- * volumes. Foreign/non-journaled layouts and directories are never silently
- * rewritten using a weaker transaction path. Read-only planning is allowed;
+ * Journal-enabled FAT12 volumes support regular file relocation through
+ * nested directories. Directory clusters stay pinned; foreign layouts
+ * are not silently rewritten using a weaker transaction path. Read-only planning is allowed;
  * a new plan is mandatory on an exclusive writable session.
  */
 #ifndef IFS_FAT12_NATIVE_RELOCATION_H
 #define IFS_FAT12_NATIVE_RELOCATION_H
 #define FR_SLOTS 4086u
-#define FR_FILES 512u
+#define FR_FILES FR_SLOTS
 #define FR_PIN UINT16_MAX
 typedef struct {
     uint32_t directory_sector,size;
@@ -64,7 +64,7 @@ static int fr_geometry(const IfsFsHostRuntimeV2 *h,IfsClassicFatVolume *g)
     if(ifs_classic_fat_probe(&io,g)!=0)
         return probe.error==IFS_FS_OK?IFS_FS_CORRUPT:probe.error;
     if(g->cluster_count+2u>FR_SLOTS || !g->cluster_bytes ||
-       g->cluster_bytes>65536u || g->root_entries>FR_FILES ||
+       g->cluster_bytes>65536u ||
        g->fat_copies!=2u ||
        h->logical_sector_bytes!=g->bytes_per_sector ||
        h->physical_sector_bytes!=g->bytes_per_sector)
@@ -81,6 +81,56 @@ static void fat_reloc_discard(void)
     if(common_session.reloc_plan)
         common_session.host.release(common_session.host.context,common_session.reloc_plan);
     common_session.reloc_plan=NULL;common_session.reloc_token=0u;
+}
+/* Pin every directory cluster before allocation planning. Regular-file
+ * directory coordinates then remain stable throughout the transaction,
+ * including all ancestors and both dot entries. Empty files need no
+ * relocation slots and do not exhaust a fixed root-entry-sized table. */
+typedef struct {FatRelocPlan *plan;const IfsFsHostRuntimeV2 *host;
+                const uint8_t *fat;uint8_t *data;} FrWalk;
+static int fr_record(void *context,const uint8_t *e,uint32_t ds,uint32_t off)
+{
+    FrWalk *w=context;FatRelocPlan *p=w->plan;
+    const IfsClassicFatVolume *g=&p->geometry;
+    const uint32_t limit=g->cluster_count+2u,unit=g->cluster_bytes;
+    uint32_t cluster=fj_u16(e+26);
+    if(fr_cancel(w->host))return IFS_FS_BUSY;
+    if(e[11]&0x10u){
+        for(uint32_t steps=0u;steps<limit;++steps){
+            if(cluster<2u || cluster>=limit || cluster>=0xff0u || p->owner[cluster])
+                return IFS_FS_CORRUPT;
+            p->owner[cluster]=FR_PIN;
+            uint32_t next=fr_entry(w->fat,cluster);
+            if(next>=0xff8u)return IFS_FS_OK;
+            cluster=next;
+        }
+        return IFS_FS_CORRUPT;
+    }
+    const uint32_t size=fj_u32(e+28),blocks=size/unit+(size%unit!=0u);
+    if(fj_u16(e+20) || blocks>limit-2u || blocks>FR_SLOTS-p->slot_count)
+        return IFS_FS_CORRUPT;
+    if(!blocks)return cluster?IFS_FS_CORRUPT:IFS_FS_OK;
+    if(p->file_count>=FR_FILES)return IFS_FS_CORRUPT;
+    FatRelocFile *f=&p->files[p->file_count];
+    f->directory_sector=ds;f->directory_offset=(uint16_t)off;
+    f->size=size;f->first=(uint16_t)p->slot_count;f->count=(uint16_t)blocks;
+    for(uint32_t n=0u;n<blocks;++n){
+        if(fr_cancel(w->host))return IFS_FS_BUSY;
+        if(cluster<2u || cluster>=limit || cluster>=0xff0u || p->owner[cluster])
+            return IFS_FS_CORRUPT;
+        uint32_t next=fr_entry(w->fat,cluster);
+        if((n+1u==blocks && next<0xff8u) ||
+           (n+1u<blocks && (next<2u || next>=limit || next>=0xff0u)))
+            return IFS_FS_CORRUPT;
+        int rc=ifs_fs_host_read_bytes_v2(w->host,fr_offset(g,cluster),w->data,unit);
+        if(rc!=IFS_FS_OK)return rc;
+        p->slots[p->slot_count]=(FatRelocSlot){
+            (uint16_t)cluster,(uint16_t)p->file_count,fr_hash(w->data,unit)};
+        p->owner[cluster]=(uint16_t)(++p->slot_count);
+        cluster=next;
+    }
+    ++p->file_count;
+    return IFS_FS_OK;
 }
 static int fr_plan(void *context,const char *path,uint32_t policy,void **out)
 {
@@ -112,52 +162,9 @@ static int fr_plan(void *context,const char *path,uint32_t policy,void **out)
     rc=ifs_fs_host_read_bytes_v2(h,g.fat_offset,fat,fat_bytes);
     if(rc!=IFS_FS_OK)goto done;
     p->fat_digest=fr_hash(fat,fat_bytes);
-    /* The native FAT12 fixed root owns no clusters. Resolve every live
-     * short entry, including entries preceded by an LFN sequence. The
-     * plan retains exact directory entry coordinates, not rewritten names. */
-    uint8_t dir[4096];
-    uint32_t last_sector=UINT32_MAX;
-    for(uint32_t n=0u;n<g.root_entries;++n){
-        if(fr_cancel(h)){rc=IFS_FS_BUSY;goto done;}
-        const uint32_t at=n*32u;
-        const uint32_t ds=(uint32_t)(g.root_offset/sector)+at/sector;
-        if(ds!=last_sector){
-            rc=fj_read(h,&g,ds,dir);if(rc!=IFS_FS_OK)goto done;
-            last_sector=ds;
-        }
-        const uint8_t *e=dir+at%sector;
-        if(!e[0])break;
-        if(e[0]==0xe5u || e[11]==0x0fu || (e[11]&0x08u))continue;
-        if(e[11]&0x10u){rc=IFS_FS_UNSUPPORTED;goto done;}
-        if(fj_u16(e+20) || p->file_count>=FR_FILES){rc=IFS_FS_CORRUPT;goto done;}
-        const uint32_t size=fj_u32(e+28),blocks=size/unit+(size%unit!=0u);
-        if(blocks>limit-2u || blocks>FR_SLOTS-p->slot_count){
-            rc=IFS_FS_CORRUPT;goto done;
-        }
-        FatRelocFile *f=&p->files[p->file_count];
-        f->directory_sector=ds;f->directory_offset=(uint16_t)(at%sector);
-        f->size=size;f->first=(uint16_t)p->slot_count;f->count=(uint16_t)blocks;
-        uint32_t cluster=fj_u16(e+26);
-        if(!blocks && cluster){rc=IFS_FS_CORRUPT;goto done;}
-        for(uint32_t j=0u;j<blocks;++j){
-            if(fr_cancel(h)){rc=IFS_FS_BUSY;goto done;}
-            if(cluster<2u || cluster>=limit || cluster>=0xff0u || p->owner[cluster]){
-                rc=IFS_FS_CORRUPT;goto done;
-            }
-            uint32_t next=fr_entry(fat,cluster);
-            if((j+1u==blocks && next<0xff8u) ||
-               (j+1u<blocks && (next<2u || next>=limit || next>=0xff0u))){
-                rc=IFS_FS_CORRUPT;goto done;
-            }
-            rc=ifs_fs_host_read_bytes_v2(h,fr_offset(&g,cluster),data,unit);
-            if(rc!=IFS_FS_OK)goto done;
-            p->slots[p->slot_count]=(FatRelocSlot){
-                (uint16_t)cluster,(uint16_t)p->file_count,fr_hash(data,unit)};
-            p->owner[cluster]=(uint16_t)(++p->slot_count);
-            cluster=next;
-        }
-        ++p->file_count;
-    }
+    FrWalk walk={p,h,fat,data};
+    rc=fj_walk_directories(h,&g,fat,fr_record,&walk);
+    if(rc!=IFS_FS_OK)goto done;
     for(uint32_t c=2u;c<limit;++c){
         const uint16_t value=fr_entry(fat,c);
         if(!value){
