@@ -82,6 +82,9 @@ static int fj_identity(const IfsFsHostRuntimeV2 *h,const IfsClassicFatVolume *g,
        g->root_offset%g->bytes_per_sector ||
        g->data_offset%g->bytes_per_sector)
         return IFS_FS_CORRUPT;
+    /* The mutable Linux dirty bit is not volume identity. Existing clean
+     * journal headers retain the identical checksum. */
+    boot[37]&=(uint8_t)~1u;
     *identity=fj_crc(boot+11,32u);
     return IFS_FS_OK;
 }

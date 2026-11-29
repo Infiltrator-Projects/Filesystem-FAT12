@@ -350,6 +350,30 @@ static int discard_record(void *ctx,uint64_t at,uint64_t bytes)
     REQUIRE(at<=i->bytes && bytes<=i->bytes-at && at%i->sector==0 && bytes%i->sector==0);
     i->discard_at=at;i->discard_len=bytes;++i->discards;return 0;
 }
+/* A dirty writable lease must survive an unclean close. The flag is
+ * cleared only after a checked durable clean unmount, never on read-only
+ * access. An unrelated state bit and journal identity must survive. */
+static void boot_state_suite(Image *i,unsigned width)
+{
+    IfsFsHostRuntimeV2 h=host(i);
+    void *v=NULL;IfsFsVolumeInfoV2 info={.structure_bytes=sizeof info};
+    OK(vol->format(&h,width,NULL,0));
+    REQUIRE(i->p[38]==0x29u && !(i->p[37]&1u));
+    OK(fs->mount(&h,&v,&info));REQUIRE(i->p[37]&1u);
+    OK(fs->create(v,"/STATE.TXT",IFS_FS_ENTRY_FILE));
+    OK(fs->write(v,"/STATE.TXT",0,"state",5));
+    OK(fs->unmount(v));REQUIRE(!(i->p[37]&1u));
+    /* Simulate a previously dirty image; the flag is intentionally
+     * outside the stable native journal identity. */
+    i->p[37]|=1u;
+    IfsFsHostRuntimeV2 ro=h;ro.capabilities=IFS_FS_HOST_READ_ONLY;ro.write_at=NULL;ro.flush=NULL;
+    unsigned writes=i->writes;OK(fs->mount(&ro,&v,&info));
+    char data[5];OK(fs->read(v,"/STATE.TXT",0,data,5));REQUIRE(!memcmp(data,"state",5));
+    OK(fs->unmount(v));REQUIRE((i->p[37]&1u) && i->writes==writes);
+    OK(fs->mount(&h,&v,&info));REQUIRE(i->p[37]&1u);
+    OK(fs->unmount(v));REQUIRE(!(i->p[37]&1u));
+    puts("CLASSIC FAT BOOT DIRTY STATE PASS");
+}
 static void maintenance_suite(Image *i,unsigned width,const IfsFsModuleApiV2 *api)
 {
     const IfsFsMetadataOpsV2 *meta=(const void*)ifs_fs_group_v2(api,IFS_FS_GROUP_METADATA);
@@ -472,7 +496,7 @@ int main(int argc,char **argv)
     Image i={.bytes=width==12u?1440u*1024u:16u*1024u*1024u,.sector=512};
     i.p=calloc(1,i.bytes);REQUIRE(i.p);
     int rc=0;
-    if(argc==3){model_suite(&i,width);maintenance_suite(&i,width,api);}
+    if(argc==3){model_suite(&i,width);maintenance_suite(&i,width,api);boot_state_suite(&i,width);}
     else if(!strcmp(argv[3],"namespace-audit"))rc=namespace_audit(&i,width,argv[4]);
     else {REQUIRE(!strcmp(argv[3],"native") || !strcmp(argv[3],"foreign"));exchange(&i,width,argv[3],argv[4]);}
     free(i.p);REQUIRE(!dlclose(lib));return rc;

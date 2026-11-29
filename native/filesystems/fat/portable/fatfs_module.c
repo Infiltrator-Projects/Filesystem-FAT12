@@ -707,7 +707,7 @@ static struct {
     uintptr_t serial;       /* Never recycle opaque Common mount handles. */
     uintptr_t active_handle;
     int mounted;
-    int journal_present,mutation_fault;
+    int journal_present,mutation_fault,boot_status_active;
     uint64_t mount_recovered;
     void *reloc_plan;
     uintptr_t reloc_token;
@@ -779,6 +779,23 @@ static int common_path(const char *path, char translated[4096])
     translated[i+2u]='\0';
     return IFS_FS_OK;
 }
+/* Linux-compatible classic FAT boot status. Only use the reserved state
+ * byte when an extended BPB explicitly identifies it. Preserve every
+ * unrelated bit, and never update a read-only or nondurable lease. */
+static int fat_boot_state(const IfsFsHostRuntimeV2 *h,int dirty)
+{
+    uint8_t b[3];
+    int rc=ifs_fs_host_read_bytes_v2(h,36u,b,sizeof b);
+    if(rc!=IFS_FS_OK)return rc;
+    if(b[2]!=0x28u && b[2]!=0x29u)return IFS_FS_OK;
+    uint8_t state=dirty?(uint8_t)(b[1]|1u):(uint8_t)(b[1]&~1u);
+    if(state==b[1])return IFS_FS_OK;
+    rc=ifs_fs_host_write_bytes_v2(h,37u,&state,1u);
+    if(rc!=IFS_FS_OK)return rc;
+    return h->flush(h->context)?IFS_FS_IO_ERROR:IFS_FS_OK;
+}
+
+static int common_v2_check(void *context,uint32_t flags,uint64_t *errors);
 static int common_mount(const IfsFsHostRuntimeV2 *host, void **context,
                         IfsFsVolumeInfoV2 *info)
 {
@@ -825,6 +842,15 @@ static int common_mount(const IfsFsHostRuntimeV2 *host, void **context,
         return common_read_failure!=IFS_FS_OK ?
             common_read_failure:IFS_FS_IO_ERROR;
     }
+    common_session.boot_status_active=0;
+    if(!(host->capabilities&IFS_FS_HOST_READ_ONLY) &&
+       (host->capabilities&IFS_FS_HOST_EXCLUSIVE) &&
+       (host->capabilities&IFS_FS_HOST_DURABLE) && host->write_at && host->flush){
+        if(detach()!=0)return IFS_FS_IO_ERROR;
+        int sr=fat_boot_state(&common_session.host,1);
+        if(sr!=IFS_FS_OK || attach(&io)!=0)return sr!=IFS_FS_OK?sr:IFS_FS_IO_ERROR;
+        common_session.boot_status_active=1;
+    }
     common_session.active_handle=++common_session.serial;
     common_session.mounted=1;
     common_session.journal_present=journal_present;
@@ -854,9 +880,19 @@ static int common_unmount(void *context)
     if(!common_session.mounted || !context ||
        (uintptr_t)context!=common_session.active_handle)return IFS_FS_INVALID;
     if(handle_count)return IFS_FS_BUSY;
-    const int fault=common_session.mutation_fault;
+    int fault=common_session.mutation_fault,clean=0;
     fat_reloc_discard();
-    if(selected && detach()!=0)return IFS_FS_IO_ERROR;
+    if(common_session.boot_status_active && !fault && selected){
+        uint64_t errors=0;
+        int rc=common_v2_check(context,0u,&errors);
+        if(rc==IFS_FS_OK && !errors)clean=1;
+        else if(rc==IFS_FS_IO_ERROR)fault=1;
+        if(clean && common_guarded_flush(&common_session.host)!=0){clean=0;fault=1;}
+    }
+    if(selected && detach()!=0){clean=0;fault=1;}
+    if(common_session.boot_status_active && clean && !fault &&
+       fat_boot_state(&common_session.host,0)!=IFS_FS_OK)fault=1;
+    common_session.boot_status_active=0;
     common_session.mounted=0;common_session.active_handle=0u;
     common_session.mutation_fault=0;common_session.journal_present=0;
     common_session.mount_recovered=0u;

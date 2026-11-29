@@ -69,6 +69,8 @@ static unsigned ns_sum(const uint8_t *e)
     for(unsigned i=0;i<11;++i)sum=(((sum&1u)<<7)+(sum>>1)+e[i])&255u;
     return sum;
 }
+extern int ifs_fatfs_native_dbcs_lead(BYTE c);
+extern int ifs_fatfs_native_dbcs_trail(BYTE c);
 static int ns_name_valid(const uint8_t *e)
 {
     if(e[0]==' ' || e[0]=='.')return 0;
@@ -78,7 +80,11 @@ static int ns_name_valid(const uint8_t *e)
             unsigned c=e[i];
             if(c==' '){padded=1;continue;}
             if(padded)return 0;
-            if(i==0 && c==5u)continue; /* escaped OEM E5 */
+            if(i==0 && c==5u)c=0xe5u; /* escaped OEM E5 */
+            if(ifs_fatfs_native_dbcs_lead((BYTE)c)){
+                if(i+1u>=end || !ifs_fatfs_native_dbcs_trail(e[i+1u]))return 0;
+                ++i;continue;
+            }
             if(c<32u || c==127u || c=='"' || c=='*' || c=='+' ||
                c==',' || c=='.' || c=='/' || c==':' || c==';' ||
                c=='<' || c=='=' || c=='>' || c=='?' || c=='[' ||
@@ -87,11 +93,34 @@ static int ns_name_valid(const uint8_t *e)
     }
     return 1;
 }
-static uint8_t ns_fold(uint8_t c){return c>='a'&&c<='z'?(uint8_t)(c-32u):c;}
+/* Use the selected native OEM codepage for case-insensitive aliases.
+ * A DBCS trail byte can resemble ASCII punctuation or lowercase letters;
+ * never validate or case-fold it as a separate character. */
+static void ns_key(const uint8_t *name,uint8_t *key)
+{
+    memcpy(key,name,11);
+    for(unsigned field=0;field<2;++field){
+        unsigned begin=field?8u:0u,end=field?11u:8u;
+        for(unsigned i=begin;i<end;++i){
+            unsigned c=name[i];if(i==0 && c==5u)c=0xe5u;
+            unsigned pair=ifs_fatfs_native_dbcs_lead((BYTE)c) &&
+                          i+1u<end && ifs_fatfs_native_dbcs_trail(name[i+1u]);
+            unsigned oem=pair?(c<<8)|name[i+1u]:c;
+            WCHAR u=ff_oem2uni((WCHAR)oem,short_codepage);
+            unsigned upper=u?ff_uni2oem(ff_wtoupper(u),short_codepage):0u;
+            if(upper && ((upper>255u)==pair)){
+                key[i]=(uint8_t)(pair?upper>>8:upper);
+                if(i==0 && key[i]==0xe5u)key[i]=5u;
+                if(pair)key[i+1u]=(uint8_t)upper;
+            }
+            if(pair)++i;
+        }
+    }
+}
 static size_t ns_hash(const uint8_t *name)
 {
     size_t h=2166136261u;
-    for(unsigned i=0;i<11;++i)h=(h^ns_fold(name[i]))*16777619u;
+    for(unsigned i=0;i<11;++i)h=(h^name[i])*16777619u;
     return h;
 }
 static size_t ns_find(const uint8_t *table,size_t cap,const uint8_t *name)
@@ -100,7 +129,7 @@ static size_t ns_find(const uint8_t *table,size_t cap,const uint8_t *name)
     for(;;){
         const uint8_t *p=table+12u*pos;
         if(!p[0])return pos;
-        unsigned n=0;while(n<11u && p[n+1u]==ns_fold(name[n]))++n;
+        unsigned n=0;while(n<11u && p[n+1u]==name[n])++n;
         if(n==11u)return pos;
         pos=(pos+1u)&(cap-1u);
     }
@@ -121,9 +150,10 @@ static int ns_add(NsState *d,const uint8_t *name,int *duplicate)
         if(d->names)h->release(h->context,d->names);
         d->names=table;d->capacity=cap;
     }
-    uint8_t *p=d->names+12u*ns_find(d->names,d->capacity,name);
+    uint8_t key[11];ns_key(name,key);
+    uint8_t *p=d->names+12u*ns_find(d->names,d->capacity,key);
     *duplicate=p[0]!=0;
-    if(!*duplicate){p[0]=1;for(unsigned i=0;i<11;++i)p[i+1u]=ns_fold(name[i]);++d->used;}
+    if(!*duplicate){p[0]=1;memcpy(p+1u,key,11);++d->used;}
     return IFS_FS_OK;
 }
 /* Generated recovery aliases are checked against the complete original

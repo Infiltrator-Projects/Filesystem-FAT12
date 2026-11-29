@@ -734,6 +734,10 @@ static int dbc_2nd (BYTE c)
 }
 
 
+/* Internal codepage classification for native namespace validation. */
+int ifs_fatfs_native_dbcs_lead(BYTE c) { return dbc_1st(c); }
+int ifs_fatfs_native_dbcs_trail(BYTE c) { return dbc_2nd(c); }
+
 #if FF_USE_LFN
 
 /* Get a Unicode code point from the TCHAR string in defined API encodeing */
