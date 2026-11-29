@@ -726,9 +726,12 @@ static int common_guarded_write(void *context, uint64_t at,
 {
     const IfsFsHostRuntimeV2 *host = (const IfsFsHostRuntimeV2 *)context;
     if ((host->capabilities & IFS_FS_HOST_READ_ONLY) ||
-        !(host->capabilities & IFS_FS_HOST_EXCLUSIVE) || !host->write_at)
+        !(host->capabilities & IFS_FS_HOST_EXCLUSIVE) || !host->write_at ||
+        (common_session.mounted && common_session.mutation_fault))
         return -1;
-    return common_write(context, at, data, length);
+    int rc=common_write(context,at,data,length);
+    if(rc && common_session.mounted)common_session.mutation_fault=1;
+    return rc;
 }
 static int common_guarded_flush(void *context)
 {
@@ -736,7 +739,10 @@ static int common_guarded_flush(void *context)
     if ((host->capabilities & IFS_FS_HOST_READ_ONLY) ||
         !(host->capabilities & IFS_FS_HOST_EXCLUSIVE))
         return 0;
-    return host->flush ? host->flush(host->context) : -1;
+    if(common_session.mounted && common_session.mutation_fault)return -1;
+    int rc=host->flush?host->flush(host->context):-1;
+    if(rc && common_session.mounted)common_session.mutation_fault=1;
+    return rc;
 }
 static int common_session_valid(void *context)
 {

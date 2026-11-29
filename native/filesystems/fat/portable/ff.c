@@ -1066,10 +1066,17 @@ static FRESULT sync_window (	/* Returns FR_OK or FR_DISK_ERR */
 
 	if (fs->wflag) {	/* Is the disk access window dirty? */
 		if (disk_write(fs->pdrv, fs->win, fs->winsect, 1) == RES_OK) {	/* Write it back into the volume */
-			fs->wflag = 0;	/* Clear window dirty flag */
-			if (fs->winsect - fs->fatbase < fs->fsize) {	/* Is it in the 1st FAT? */
-				if (fs->n_fats == 2) disk_write(fs->pdrv, fs->win, fs->winsect + fs->fsize, 1);	/* Reflect it to 2nd FAT if needed */
+			/* Do not report a primary-only update as success. Keep the
+			 * dirty window until every configured mirror has accepted it. */
+			if (fs->winsect - fs->fatbase < fs->fsize) {
+				for (BYTE copy=1;copy<fs->n_fats;++copy) {
+					if (disk_write(fs->pdrv,fs->win,fs->winsect+(LBA_t)copy*fs->fsize,1)!=RES_OK) {
+						res=FR_DISK_ERR;
+						break;
+					}
+				}
 			}
+			if(res==FR_OK)fs->wflag=0;
 		} else {
 			res = FR_DISK_ERR;
 		}
@@ -4284,7 +4291,7 @@ FRESULT f_sync (
 						res = store_xdir(&dj);								/* Restore it to the directory */
 						if (res == FR_OK) {
 							res = sync_fs(fs);
-							fp->flag &= (BYTE)~FA_MODIFIED;
+							if(res==FR_OK)fp->flag &= (BYTE)~FA_MODIFIED;
 						}
 					}
 					FREE_NAMEBUFF();
@@ -4304,7 +4311,7 @@ FRESULT f_sync (
 					st_16(dir + DIR_LstAccDate, (WORD)(tm >> 16)); /* Access date follows a write. */
 					fs->wflag = 1;
 					res = sync_fs(fs);							/* Restore it to the directory */
-					fp->flag &= (BYTE)~FA_MODIFIED;
+					if(res==FR_OK)fp->flag &= (BYTE)~FA_MODIFIED;
 				}
 			}
 		}

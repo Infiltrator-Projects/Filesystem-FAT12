@@ -14,7 +14,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-typedef struct { int fd; uint64_t bytes; uint32_t sector; unsigned reads,writes,flushes,fail_flush; int fail_reads; unsigned failed_reads; } Disk;
+typedef struct { int fd; uint64_t bytes; uint32_t sector; unsigned reads,writes,flushes,fail_flush; int fail_reads; unsigned failed_reads; int fail_write; uint64_t fail_write_at; unsigned failed_writes; } Disk;
 static int bounds(const Disk *d,uint64_t at,uint32_t n)
 { return d->sector && !(at%d->sector) && !(n%d->sector) &&
          at<=d->bytes && n<=d->bytes-at; }
@@ -38,6 +38,9 @@ static int rd(void *u,uint64_t at,void *p,uint32_t n)
 static int wr(void *u,uint64_t at,const void *p,uint32_t n)
 {
     Disk *d=u;
+    if(d->fail_write && at<=d->fail_write_at && d->fail_write_at-at<n){
+        ++d->failed_writes;return -1;
+    }
     if(!bounds(d,at,n) ||
        pwrite(d->fd,p,n,(off_t)at)!=(ssize_t)n)return -1;
     ++d->writes;
@@ -415,6 +418,34 @@ static int contiguous_regression(const IfsFsModuleApiV2 *api,IfsFsHostRuntimeV2 
 done:
     free(data);
     if(v && fs->unmount(v)!=IFS_FS_OK)rc=1;
+    return rc;
+}
+
+/* A failed secondary FAT write must not be hidden by the native engine
+ * or by a retry in f_close. The failed lease is quarantined until remount. */
+static int mirror_io_failure_regression(const IfsFsModuleApiV2 *api,IfsFsHostRuntimeV2 *io,Disk *disk)
+{
+    const IfsFsCoreOpsV2 *fs=(const void*)ifs_fs_group_v2(api,IFS_FS_GROUP_CORE);
+    const IfsFsVolumeOpsV2 *vol=(const void*)ifs_fs_group_v2(api,IFS_FS_GROUP_VOLUME);
+    IfsFsVolumeInfoV2 info={.structure_bytes=sizeof info};
+    void *v=NULL;uint8_t boot[512];int rc=1;
+    if(vol->format(io,12u,NULL,0u)!=IFS_FS_OK ||
+       pread(disk->fd,boot,512u,0)!=512 || boot[16]<2u ||
+       fs->mount(io,&v,&info)!=IFS_FS_OK ||
+       fs->create(v,"/FAIL.BIN",IFS_FS_ENTRY_FILE)!=IFS_FS_OK)goto done;
+    disk->fail_write_at=(uint64_t)(read16(boot+14)+read16(boot+22))*512u;
+    unsigned before=disk->failed_writes;
+    disk->fail_write=1;
+    int result=fs->write(v,"/FAIL.BIN",0u,"x",1u);
+    disk->fail_write=0;
+    if(result==IFS_FS_OK || disk->failed_writes==before ||
+       fs->create(v,"/AFTER.BIN",IFS_FS_ENTRY_FILE)==IFS_FS_OK)goto done;
+    result=fs->unmount(v);v=NULL;
+    if(result!=IFS_FS_IO_ERROR)goto done;
+    rc=0;
+done:
+    disk->fail_write=0;
+    if(v)(void)fs->unmount(v);
     return rc;
 }
 
@@ -817,6 +848,7 @@ int main(int argc,char **argv)
        fs->unmount(session)!=IFS_FS_OK || flush(&disk)!=0)
         return fail("enumerate/delete/final integrity");
 
+    if(mirror_io_failure_regression(api,&io,&disk)!=0)return fail("native mirror write failure propagation");
     if(contiguous_regression(api,&io)!=0)return fail("native contiguous allocation hint");
     if(handles_regression(api,&io)!=0)return fail("native persistent Common V2 handles");
     if(listing_regression(api,&io,&disk)!=0)return fail("native sequential directory cursor");
