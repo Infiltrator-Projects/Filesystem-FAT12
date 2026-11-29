@@ -201,4 +201,75 @@ done:
     if(fat)h->release(h->context,fat);
     return rc;
 }
+/* A complete allocation check is a prerequisite to discard. Reject
+ * an entire request if even one intersected cluster is allocated or
+ * reserved; no partial trimming of an invalid range. */
+static int fr_trim(void *context,uint64_t at,uint64_t length)
+{
+    if(!common_session_valid(context) || !length)return IFS_FS_INVALID;
+    if(handle_count || common_session.reloc_plan)return IFS_FS_BUSY;
+    if(!common_writable())return IFS_FS_ACCESS;
+    const IfsFsHostRuntimeV2 *h=&common_session.host;
+    if(!(h->capabilities&IFS_FS_HOST_DISCARD) || !h->discard ||
+       !(h->capabilities&IFS_FS_HOST_DURABLE))return IFS_FS_UNSUPPORTED;
+    IfsClassicFatVolume g;
+    int rc=fr_geometry(h,&g);if(rc!=IFS_FS_OK)return rc;
+    const uint64_t end=g.data_offset+(uint64_t)g.cluster_count*g.cluster_bytes;
+    if(at<g.data_offset || at>end || length>end-at ||
+       at%h->physical_sector_bytes || length%h->physical_sector_bytes)return IFS_FS_INVALID;
+    uint64_t errors=0u;
+    rc=common_v2_check(context,0u,&errors);if(rc!=IFS_FS_OK)return rc;
+    if(errors)return IFS_FS_CORRUPT;
+    uint32_t first=2u+(uint32_t)((at-g.data_offset)/g.cluster_bytes);
+    uint32_t last=2u+(uint32_t)((at+length-1u-g.data_offset)/g.cluster_bytes);
+    FIL table={0};table.obj.fs=&volume;
+    for(uint32_t c=first;c<=last;++c){
+        if(fr_cancel(h))return IFS_FS_BUSY;
+        if(c>=0xff0u)return IFS_FS_ACCESS;
+        DWORD next=ifs_fatfs_native_next_cluster(&table,c);
+        if(next==UINT32_MAX)return IFS_FS_IO_ERROR;
+        if(next)return IFS_FS_ACCESS;
+    }
+    if(fr_cancel(h))return IFS_FS_BUSY;
+    if(h->discard(h->context,at,length)!=0)return IFS_FS_IO_ERROR;
+    return h->flush(h->context)==0?IFS_FS_OK:IFS_FS_IO_ERROR;
+}
+static int guarded_fr_trim(void *context,uint64_t at,uint64_t length)
+{
+    if(!v2_enter_operation())return IFS_FS_BUSY;
+    return v2_leave_operation(fr_trim(context,at,length));
+}
+/* A scrub validates metadata first, then reads every data cluster,
+ * including free space, so latent medium failures are visible.
+ * Count unreadable clusters once each. Never modify storage here;
+ * retirement is a separately authorized operation. */
+static int fr_scrub(void *context,uint32_t flags,uint64_t *errors)
+{
+    if(!errors)return IFS_FS_INVALID;
+    *errors=0u;
+    if(!common_session_valid(context) || flags)return IFS_FS_INVALID;
+    if(handle_count || common_session.reloc_plan)return IFS_FS_BUSY;
+    uint64_t found=0u;
+    int rc=common_v2_check(context,0u,&found);if(rc!=IFS_FS_OK)return rc;
+    const IfsFsHostRuntimeV2 *h=&common_session.host;
+    IfsClassicFatVolume g;
+    rc=fr_geometry(h,&g);if(rc!=IFS_FS_OK)return rc;
+    uint8_t *block=h->allocate(h->context,g.cluster_bytes);
+    if(!block)return IFS_FS_NO_MEMORY;
+    for(uint32_t c=2u;c<g.cluster_count+2u;++c){
+        if(fr_cancel(h)){rc=IFS_FS_BUSY;goto done;}
+        int r=ifs_fs_host_read_bytes_v2(h,fr_offset(&g,c),block,g.cluster_bytes);
+        if(r==IFS_FS_IO_ERROR)++found;
+        else if(r!=IFS_FS_OK){rc=r;goto done;}
+    }
+    *errors=found;rc=IFS_FS_OK;
+done:
+    h->release(h->context,block);return rc;
+}
+static int guarded_fr_scrub(void *context,uint32_t flags,uint64_t *errors)
+{
+    if(errors)*errors=0u;
+    if(!v2_enter_operation())return IFS_FS_BUSY;
+    return v2_leave_operation(fr_scrub(context,flags,errors));
+}
 #endif

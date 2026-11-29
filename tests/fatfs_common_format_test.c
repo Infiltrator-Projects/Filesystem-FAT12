@@ -14,7 +14,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-typedef struct { int fd; uint64_t bytes; uint32_t sector; unsigned reads,writes,flushes,fail_flush; int fail_reads; unsigned failed_reads; int fail_write; uint64_t fail_write_at; unsigned failed_writes; } Disk;
+typedef struct { int fd; uint64_t bytes; uint32_t sector; unsigned reads,writes,flushes,fail_flush; int fail_reads; unsigned failed_reads; int fail_write; uint64_t fail_write_at; unsigned failed_writes; unsigned discards; uint64_t discarded_at,discarded_bytes; } Disk;
 static int bounds(const Disk *d,uint64_t at,uint32_t n)
 { return d->sector && !(at%d->sector) && !(n%d->sector) &&
          at<=d->bytes && n<=d->bytes-at; }
@@ -44,6 +44,14 @@ static int wr(void *u,uint64_t at,const void *p,uint32_t n)
     if(!bounds(d,at,n) ||
        pwrite(d->fd,p,n,(off_t)at)!=(ssize_t)n)return -1;
     ++d->writes;
+    return 0;
+}
+static int record_discard(void *u,uint64_t at,uint64_t bytes)
+{
+    Disk *d=u;
+    if(!bytes || at>d->bytes || bytes>d->bytes-at ||
+       at%d->sector || bytes%d->sector)return -1;
+    ++d->discards;d->discarded_at=at;d->discarded_bytes=bytes;
     return 0;
 }
 static int flush(void *u) {
@@ -521,6 +529,46 @@ done:
     return rc;
 }
 
+/* Discard must be forwarded only for actual free data clusters.
+ * The host callback deliberately records the operation instead of
+ * altering the test image, making its exact range independently visible. */
+static int trim_regression(const IfsFsModuleApiV2 *api,IfsFsHostRuntimeV2 *io,Disk *disk)
+{
+    const IfsFsCoreOpsV2 *fs=(const void*)ifs_fs_group_v2(api,IFS_FS_GROUP_CORE);
+    const IfsFsVolumeOpsV2 *vol=(const void*)ifs_fs_group_v2(api,IFS_FS_GROUP_VOLUME);
+    const IfsFsDefragOpsV2 *defrag=(const void*)ifs_fs_group_v2(api,IFS_FS_GROUP_DEFRAG);
+    const IfsFsAllocationOpsV2 *allocation=(const void*)ifs_fs_group_v2(api,IFS_FS_GROUP_ALLOCATION);
+    IfsFsHostRuntimeV2 selected=*io;
+    selected.capabilities|=IFS_FS_HOST_DISCARD;selected.discard=record_discard;
+    IfsFsVolumeInfoV2 info={.structure_bytes=sizeof info};
+    void *v=NULL;int rc=1;
+    if(!vol->trim || !vol->scrub || vol->format(io,12u,NULL,0u)!=IFS_FS_OK ||
+       fs->mount(&selected,&v,&info)!=IFS_FS_OK ||
+       fs->create(v,"/USED.BIN",IFS_FS_ENTRY_FILE)!=IFS_FS_OK ||
+       fs->write(v,"/USED.BIN",0u,"x",1u)!=IFS_FS_OK)goto done;
+    IfsFsExtentV2 extent[4];uint32_t count=0;
+    if(defrag->map(v,"/USED.BIN",0u,extent,4u,&count)!=IFS_FS_OK || count!=1u)goto done;
+    IfsFsAllocationRangeV2 ranges[64];uint32_t nr=0;
+    if(allocation->map(v,0u,ranges,64u,&nr)!=IFS_FS_OK)goto done;
+    uint64_t free_at=UINT64_MAX;
+    for(uint32_t i=0;i<nr;++i)if(ranges[i].state==IFS_FS_SPACE_FREE &&
+       ranges[i].length>=info.block_bytes){free_at=ranges[i].physical_offset;break;}
+    if(free_at==UINT64_MAX)goto done;
+    unsigned before=disk->discards;
+    if(vol->trim(v,0u,info.block_bytes)!=IFS_FS_INVALID ||
+       vol->trim(v,extent[0].physical_offset,info.block_bytes)!=IFS_FS_ACCESS ||
+       disk->discards!=before ||
+       vol->trim(v,free_at,info.block_bytes)!=IFS_FS_OK ||
+       disk->discards!=before+1u || disk->discarded_at!=free_at ||
+       disk->discarded_bytes!=info.block_bytes)goto done;
+    char value=0;
+    if(fs->read(v,"/USED.BIN",0u,&value,1u)!=IFS_FS_OK || value!='x')goto done;
+    rc=0;
+done:
+    if(v && fs->unmount(v)!=IFS_FS_OK)rc=1;
+    return rc;
+}
+
 int main(int argc,char **argv)
 {
     const int floppy_only=argc==5 && strcmp(argv[4],"--floppy-only")==0;
@@ -920,6 +968,7 @@ int main(int argc,char **argv)
        fs->unmount(session)!=IFS_FS_OK || flush(&disk)!=0)
         return fail("enumerate/delete/final integrity");
 
+    if(trim_regression(api,&io,&disk)!=0)return fail("native free-space-only discard");
     if(chain_repair_regression(api,&io,&disk)!=0)return fail("native staged cyclic and short-chain repair");
     if(mirror_io_failure_regression(api,&io,&disk)!=0)return fail("native mirror write failure propagation");
     if(contiguous_regression(api,&io)!=0)return fail("native contiguous allocation hint");
