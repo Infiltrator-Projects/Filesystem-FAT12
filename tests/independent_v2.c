@@ -751,6 +751,49 @@ static void capacity_suite(Image *i,unsigned width)
     OK(fs->unmount(v));puts("INDEPENDENT NO-SPACE PREFLIGHT PASS");
 }
 
+
+/* An orphan graph with a cycle, two heads sharing a tail, and a pointer
+ * into a live file. Every orphan payload must survive exactly once, and
+ * the live file and all its allocations must remain untouched. */
+static void orphan_graph_suite(Image *i,unsigned width,const char *filename)
+{
+    FILE *f=fopen(filename,"rb");REQUIRE(f);
+    REQUIRE(fread(i->p,1,i->bytes,f)==i->bytes && fgetc(f)==EOF);REQUIRE(!fclose(f));
+    IfsFsHostRuntimeV2 h=host(i);void *v=NULL;
+    IfsFsVolumeInfoV2 info={.structure_bytes=sizeof info};
+    OK(fs->mount(&h,&v,&info));OK(fs->create(v,"/LIVE.BIN",IFS_FS_ENTRY_FILE));
+    OK(fs->write(v,"/LIVE.BIN",0,"LIVE",4));OK(fs->unmount(v));
+    Geometry g=geometry(i,width);unsigned char *live=root_entry(i,&g,"LIVE    BIN");REQUIRE(live);
+    unsigned live_c=le16(live+26),c[6],count=0;
+    for(unsigned k=2;k<g.clusters+2u && count<6;++k)if(!fat(i,&g,width,0,k))c[count++]=k;
+    REQUIRE(count==6);
+    unsigned next[6]={c[1],c[0],c[4],c[4],width==12u?0xfffu:0xffffu,live_c};
+    for(unsigned k=0;k<6;++k){
+        for(unsigned j=0;j<g.copies;++j)set_raw_fat(i,&g,width,j,c[k],next[k]);
+        memset(i->p+g.data+(size_t)(c[k]-2u)*g.unit,(int)(0x71u+k),g.unit);
+    }
+    OK(fs->mount(&h,&v,&info));uint64_t errors=0,recovered=0;
+    OK(vol->check(v,0,&errors));REQUIRE(errors>0);
+    OK(defrag->recover(v,0,&recovered));REQUIRE(recovered==4);
+    OK(vol->check(v,0,&errors));REQUIRE(!errors);
+    char payload[4];OK(fs->read(v,"/LIVE.BIN",0,payload,4));REQUIRE(!memcmp(payload,"LIVE",4));
+    unsigned seen=0;char name[300];IfsFsEntryV2 e={.structure_bytes=sizeof e,.name=name,.name_capacity=sizeof name};
+    unsigned char *buf=malloc(g.unit);REQUIRE(buf);
+    for(uint64_t ordinal=0;;++ordinal){
+        int rc=fs->directory_entry(v,"/",ordinal,&e);if(rc==IFS_FS_END)break;OK(rc);
+        if(!strstr(name,".CHK"))continue;
+        char path[302];snprintf(path,sizeof path,"/%s",name);REQUIRE(e.size_bytes && e.size_bytes%g.unit==0);
+        for(uint64_t at=0;at<e.size_bytes;at+=g.unit){
+            OK(fs->read(v,path,at,buf,g.unit));REQUIRE(buf[0]>=0x71u && buf[0]<0x77u);
+            unsigned bit=1u<<(buf[0]-0x71u);REQUIRE(!(seen&bit));seen|=bit;
+            for(unsigned j=0;j<g.unit;++j)REQUIRE(buf[j]==buf[0]);
+        }
+    }
+    free(buf);REQUIRE(seen==63u);OK(fs->unmount(v));
+    f=fopen(filename,"wb");REQUIRE(f);REQUIRE(fwrite(i->p,1,i->bytes,f)==i->bytes);REQUIRE(!fclose(f));
+    puts("INDEPENDENT CYCLIC AND CROSS-LINKED ORPHAN GRAPH RECOVERY PASS");
+}
+
 int main(int argc,char **argv)
 {
     REQUIRE(argc==3 || argc==5);
@@ -767,6 +810,7 @@ int main(int argc,char **argv)
     i.p=calloc(1,i.bytes);REQUIRE(i.p);
     int rc=0;
     if(argc==3){model_suite(&i,width);capacity_suite(&i,width);multi_volume_suite(width,i.bytes);deleted_suite(&i,width,api);maintenance_suite(&i,width,api);boot_state_suite(&i,width);boundary_suite(width);options_suite(&i,width,api);dos1_suite(width);}
+    else if(!strcmp(argv[3],"orphan-graph"))orphan_graph_suite(&i,width,argv[4]);
     else if(!strcmp(argv[3],"namespace-audit"))rc=namespace_audit(&i,width,argv[4]);
     else {REQUIRE(!strcmp(argv[3],"native") || !strcmp(argv[3],"foreign"));exchange(&i,width,argv[3],argv[4]);}
     free(i.p);REQUIRE(!dlclose(lib));return rc;

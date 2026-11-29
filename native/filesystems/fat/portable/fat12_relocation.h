@@ -529,8 +529,8 @@ done:
     return rc;
 }
 /* Recover complete, disconnected chains on a conventional FAT volume.
- * A damaged reachable chain, ambiguous mirror, shared tail or cycle is
- * refused before mutation. Preserve the entire allocated extent because
+ * A damaged reachable chain or ambiguous mirror is refused before mutation.
+ * Orphan-only cycles and shared tails are split without losing any cluster. Preserve the entire allocated extent because
  * the original logical length and filename cannot be reconstructed. */
 typedef struct {uint32_t first,bytes;char path[20];} FrLost;
 static int fr_lost_candidate(const FatRelocPlan *p,const uint8_t *fat,uint32_t c)
@@ -565,19 +565,24 @@ static int fr_recover_foreign(void *context,const IfsClassicFatVolume *g,uint64_
     FrWalk walk={p,h,fat,data};
     rc=fj_walk_directories(h,g,fat,fr_record,&walk);
     if(rc!=IFS_FS_OK)goto done;
+    /* Plan the orphan graph on a separate FAT image. Preserve live
+     * ownership and cut only outgoing orphan edges. A head-first pass
+     * preserves maximum useful chain structure; a second pass starts
+     * at the lowest numbered unclaimed cluster of each remaining cycle.
+     * A shared tail is assigned once, never duplicated or freed. */
+    memcpy(mirror,fat,bytes);
     for(uint32_t n=2u;n<limit;++n){
         if(fr_cancel(h)){rc=IFS_FS_BUSY;goto done;}
         if(!fr_lost_candidate(p,fat,n))continue;
         ++orphaned;
         uint32_t next=fr_entry(fat,n);
-        if(next<0xff8u &&
-           (next<2u || next>=limit ||
-            !fr_lost_candidate(p,fat,next) || ++incoming[next]>1u)){
-            rc=IFS_FS_CORRUPT;goto done;
-        }
+        if(next>=0xff8u)continue;
+        if(next<2u || next>=limit || !fr_lost_candidate(p,fat,next))
+            fr_set(mirror,n,0xfffu);
+        else incoming[next]=1u;
     }
-    for(uint32_t n=2u;n<limit;++n){
-        if(incoming[n] || !fr_lost_candidate(p,fat,n))continue;
+    for(unsigned pass=0;pass<2;++pass)for(uint32_t n=2u;n<limit;++n){
+        if((!pass && incoming[n]) || !fr_lost_candidate(p,fat,n))continue;
         uint32_t current=n,blocks=0u;
         for(;;){
             if(fr_cancel(h)){rc=IFS_FS_BUSY;goto done;}
@@ -585,8 +590,11 @@ static int fr_recover_foreign(void *context,const IfsClassicFatVolume *g,uint64_
                 rc=IFS_FS_CORRUPT;goto done;
             }
             p->owner[current]=FR_PIN;++blocks;++claimed;
-            uint32_t next=fr_entry(fat,current);
+            uint32_t next=fr_entry(mirror,current);
             if(next>=0xff8u)break;
+            if(p->owner[next]){
+                fr_set(mirror,current,0xfffu);break;
+            }
             current=next;
         }
         uint64_t size=(uint64_t)blocks*g->cluster_bytes;
@@ -622,8 +630,18 @@ static int fr_recover_foreign(void *context,const IfsClassicFatVolume *g,uint64_
             if(fr!=FR_OK){rc=fat_status(fr);goto done;}
         }
     }
+    if(fr_cancel(h)){rc=IFS_FS_BUSY;goto done;}
+    if(memcmp(fat,mirror,bytes)){
+        IfsFatfsIo transport=device;
+        if(detach()!=0){common_session.mutation_fault=1;rc=IFS_FS_IO_ERROR;goto done;}
+        rc=fr_foreign_fat(h,g,fat,mirror);
+        if(rc!=IFS_FS_OK || attach(&transport)!=0){
+            common_session.mutation_fault=1;if(rc==IFS_FS_OK)rc=IFS_FS_IO_ERROR;goto done;
+        }
+    }
+    /* Once the FAT graph is durable, publish its directory entries.
+     * Interrupted publication can leave independent recoverable chains. */
     for(uint32_t n=0u;n<count;++n){
-        if(fr_cancel(h)){rc=IFS_FS_BUSY;goto done;}
         FRESULT fr=f_ifs_link_orphan(lost[n].path,lost[n].first,lost[n].bytes);
         if(fr!=FR_OK){common_session.mutation_fault=1;rc=fat_status(fr);goto done;}
     }

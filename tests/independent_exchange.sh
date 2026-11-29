@@ -24,4 +24,8 @@ cmp outgoing native-read
 fsck.fat -n native.img
 mcopy -i native.img '::/Native long name.txt' native-created
 cmp outgoing native-created
+truncate -s "$size" graph.img
+mkfs.fat -F "$width" graph.img
+"$exe" "$module" "$width" orphan-graph graph.img
+fsck.fat -n graph.img
 echo "INDEPENDENT DOSFSTOOLS AND MTOOLS INTERCHANGE PASS"
