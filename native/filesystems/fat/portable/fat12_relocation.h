@@ -65,10 +65,9 @@ static int fr_geometry(const IfsFsHostRuntimeV2 *h,IfsClassicFatVolume *g)
     if(ifs_classic_fat_probe(&io,g)!=0)
         return probe.error==IFS_FS_OK?IFS_FS_CORRUPT:probe.error;
     if(g->cluster_count+2u>FR_SLOTS || !g->cluster_bytes ||
-       g->cluster_bytes>65536u ||
-       !g->fat_copies || g->fat_copies>2u ||
-       h->logical_sector_bytes!=g->bytes_per_sector ||
-       h->physical_sector_bytes!=g->bytes_per_sector)
+       g->cluster_bytes>128u*4096u ||
+       !g->fat_copies || g->fat_copies>4u ||
+       h->logical_sector_bytes!=g->bytes_per_sector)
         return IFS_FS_UNSUPPORTED;
     const uint32_t bytes=(uint32_t)g->sectors_per_fat*g->bytes_per_sector;
     const uint32_t last=g->cluster_count+1u;

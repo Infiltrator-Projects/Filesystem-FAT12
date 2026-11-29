@@ -1415,6 +1415,8 @@ static int common_v2_repair(void *volume, uint32_t flags, uint64_t *repaired)
     return status;
 }
 static int fr_repair_chains(void *context,uint64_t *repaired);
+static int fr_recover_foreign(void *context,const IfsClassicFatVolume *g,uint64_t *repaired);
+static int fr_geometry(const IfsFsHostRuntimeV2 *h,IfsClassicFatVolume *g);
 static int guarded_common_v2_repair(void *volume, uint32_t flags, uint64_t *repaired)
 {
     if (repaired) *repaired=0u;
@@ -1428,7 +1430,13 @@ static int guarded_common_v2_repair(void *volume, uint32_t flags, uint64_t *repa
         uint64_t fixed=0,remaining=0;
         rc=ns_scan(volume,1,&fixed);
         if(rc==IFS_FS_OK){*repaired+=fixed;rc=common_v2_check(volume,0,&remaining);}
-        if(rc==IFS_FS_OK && remaining)rc=IFS_FS_CORRUPT;
+        if(rc==IFS_FS_OK && remaining){
+            IfsClassicFatVolume g;uint64_t salvaged=0u;
+            rc=fr_geometry(&common_session.host,&g);
+            if(rc==IFS_FS_OK)rc=fr_recover_foreign(volume,&g,&salvaged);
+            if(rc==IFS_FS_OK){*repaired+=salvaged;rc=common_v2_check(volume,0,&remaining);}
+            if(rc==IFS_FS_OK && remaining)rc=IFS_FS_CORRUPT;
+        }
     }
     common_session.repair_scope=0;
     return v2_leave_operation(rc);

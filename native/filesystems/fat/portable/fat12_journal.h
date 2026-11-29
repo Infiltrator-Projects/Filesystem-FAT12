@@ -84,7 +84,7 @@ static int fj_identity(const IfsFsHostRuntimeV2 *h,const IfsClassicFatVolume *g,
     if(rc!=IFS_FS_OK)return rc;
     if(memcmp(boot+3,FJ_OEM,8u))return IFS_FS_NOT_FOUND;
     if(g->fat_offset<(uint64_t)FJ_RESERVED*g->bytes_per_sector ||
-       g->fat_copies!=2u || g->root_entries>512u ||
+       !g->fat_copies || g->fat_copies>4u || !g->root_entries ||
        g->fat_offset%g->bytes_per_sector ||
        g->root_offset%g->bytes_per_sector ||
        g->data_offset%g->bytes_per_sector)

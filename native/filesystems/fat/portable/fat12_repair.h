@@ -146,14 +146,9 @@ static int fr_repair_chains(void *context,uint64_t *repaired)
     rc=fj_walk_directories_mode(h,&g,fat,fr_repair_entry,&p,1);if(rc!=IFS_FS_OK)goto done;
     p.directories=0;
     rc=fj_walk_directories_mode(h,&g,fat,fr_repair_entry,&p,1);if(rc!=IFS_FS_OK)goto done;
-    for(uint32_t c=2u;c<limit;++c){
-        if(fr_cancel(h)){rc=IFS_FS_BUSY;goto done;}
-        uint32_t next=fr_entry(after,c);
-        if(next && !(next>=limit && next>=0xff0u && next<0xff8u) && !owners[c]){
-            rc=IFS_FS_CORRUPT;goto done;
-        }
-    }
-    if(!p.changes){rc=IFS_FS_CORRUPT;goto done;}
+    /* Do not discard unowned allocation. Leave it intact for the
+     * orphan graph pass after the live namespace has been corrected. */
+    if(!p.changes){rc=IFS_FS_OK;goto done;}
     /* Validate all planned directory preimages before starting writes.
      * No caller operation can interleave with this exclusive lease. */
     uint8_t block[4096],verify[4096];
@@ -195,7 +190,9 @@ static int fr_repair_chains(void *context,uint64_t *repaired)
     }
     if(attach(&transport)!=0){rc=IFS_FS_IO_ERROR;goto fault;}
     uint32_t errors=0u;rc=common_check(context,&errors);
-    if(rc!=IFS_FS_OK || errors){if(rc==IFS_FS_OK)rc=IFS_FS_CORRUPT;goto fault;}
+    if(rc!=IFS_FS_OK)goto fault;
+    /* Outstanding orphan and namespace errors are handled by the next
+     * explicit repair phases. Only I/O uncertainty faults the lease. */
     *repaired=p.changes;
     goto done;
 fault:
