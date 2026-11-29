@@ -235,7 +235,7 @@ static int fr_trim(void *context,uint64_t at,uint64_t length)
 }
 static int guarded_fr_trim(void *context,uint64_t at,uint64_t length)
 {
-    if(!v2_enter_operation())return IFS_FS_BUSY;
+    if(!v2_enter_volume(context))return IFS_FS_BUSY;
     return v2_leave_operation(fr_trim(context,at,length));
 }
 /* A scrub validates metadata first, then reads every data cluster,
@@ -268,7 +268,7 @@ done:
 static int guarded_fr_scrub(void *context,uint32_t flags,uint64_t *errors)
 {
     if(errors)*errors=0u;
-    if(!v2_enter_operation())return IFS_FS_BUSY;
+    if(!v2_enter_volume(context))return IFS_FS_BUSY;
     return v2_leave_operation(fr_scrub(context,flags,errors));
 }
 /* Offline retirement is an explicit Common V2 media operation.

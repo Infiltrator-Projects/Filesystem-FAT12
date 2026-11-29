@@ -7477,3 +7477,47 @@ FRESULT f_setcp (
 }
 #endif	/* FF_CODE_PAGE == 0 */
 
+
+
+/* Provider-private context switching under its atomic operation gate.
+ * The single logical drive is a working engine, not a global media lease.
+ * Save the native sharing table together with the mount ID and codepage;
+ * persistent FIL and DIR objects continue pointing to the fixed FATFS. */
+typedef struct {
+    FATFS *drives[FF_VOLUMES];
+    WORD id;
+#if FF_FS_LOCK
+    FILESEM files[FF_FS_LOCK];
+#endif
+#if FF_CODE_PAGE == 0
+    WORD codepage;
+    const BYTE *ex, *db;
+#endif
+} IfsFatEngineSnapshot;
+_Static_assert(sizeof(IfsFatEngineSnapshot)<=2048u,"FAT engine snapshot capacity");
+#if FF_FS_RPATH || FF_FS_REENTRANT || FF_USE_LFN == 1
+#error "Update native lease state for this FatFs configuration"
+#endif
+void ifs_fatfs_save_engine(void *out)
+{
+    IfsFatEngineSnapshot s={0};
+    memcpy(s.drives,FatFs,sizeof FatFs);s.id=Fsid;
+#if FF_FS_LOCK
+    memcpy(s.files,Files,sizeof Files);
+#endif
+#if FF_CODE_PAGE == 0
+    s.codepage=CodePage;s.ex=ExCvt;s.db=DbcTbl;
+#endif
+    memcpy(out,&s,sizeof s);
+}
+void ifs_fatfs_load_engine(const void *in)
+{
+    IfsFatEngineSnapshot s;
+    memcpy(&s,in,sizeof s);memcpy(FatFs,s.drives,sizeof FatFs);Fsid=s.id;
+#if FF_FS_LOCK
+    memcpy(Files,s.files,sizeof Files);
+#endif
+#if FF_CODE_PAGE == 0
+    CodePage=s.codepage;ExCvt=s.ex;DbcTbl=s.db;
+#endif
+}

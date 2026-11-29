@@ -661,29 +661,29 @@ static int fr_recover(void *context,uint32_t flags,uint64_t *repaired)
 static int guarded_fr_plan(void *v,const char *path,uint32_t policy,void **p)
 {
     if(p)*p=NULL;
-    if(!v2_enter_operation())return IFS_FS_BUSY;
+    if(!v2_enter_volume(v))return IFS_FS_BUSY;
     return v2_leave_operation(fr_plan(v,path,policy,p));
 }
 static int guarded_fr_execute(void *v,void *p,uint64_t *moved)
 {
     if(moved)*moved=0u;
-    if(!v2_enter_operation())return IFS_FS_BUSY;
+    if(!v2_enter_volume(v))return IFS_FS_BUSY;
     return v2_leave_operation(fr_execute(v,p,moved));
 }
 static int guarded_fr_verify(void *v,void *p)
 {
-    if(!v2_enter_operation())return IFS_FS_BUSY;
+    if(!v2_enter_volume(v))return IFS_FS_BUSY;
     return v2_leave_operation(fr_verify(v,p));
 }
 static int guarded_fr_recover(void *v,uint32_t flags,uint64_t *repaired)
 {
     if(repaired)*repaired=0u;
-    if(!v2_enter_operation())return IFS_FS_BUSY;
+    if(!v2_enter_volume(v))return IFS_FS_BUSY;
     return v2_leave_operation(fr_recover(v,flags,repaired));
 }
 static void guarded_fr_release(void *v,void *p)
 {
-    if(!v2_enter_operation())return;
+    if(!v2_enter_volume(v))return;
     if(common_session.mounted && v && (uintptr_t)v==common_session.active_handle &&
        p && (uintptr_t)p==common_session.reloc_token)fat_reloc_discard();
     (void)v2_leave_operation(IFS_FS_OK);

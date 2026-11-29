@@ -257,7 +257,7 @@ static int fh_close_dir(void *v,void *token)
     fh_forget(h);return rc;
 }
 #define FH_GUARD(name,args,call) static int guarded_##name args { \
-    if(!v2_enter_operation())return IFS_FS_BUSY; \
+    if(!v2_enter_volume(v))return IFS_FS_BUSY; \
     common_read_failure=IFS_FS_OK; \
     return v2_leave_operation(call); }
 FH_GUARD(fh_open,(void *v,const char *p,uint32_t f,void **h),fh_open(v,p,f,h))

@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
- * Adapter for source-owned ChaN FatFs R0.16 patch2. One active image per
+ * Adapter for source-owned ChaN FatFs R0.16 patch2. Multiple isolated leases per
  * standalone module: caller must ensure exclusive media ownership. Common V2
  * rejects overlapping operations with BUSY. A .so is not a Linux VFS mount or EFI driver.
  * Common exposes the one filesystem interface including formatting.
@@ -19,12 +19,23 @@
  * A reentrant host callback must receive BUSY rather than deadlocking
  * or replacing the device while a transfer is in progress. */
 static atomic_flag v2_operation_gate=ATOMIC_FLAG_INIT;
+static void fat_load_default(void);
+static void fat_load_volume(void *token);
+static int fat_begin_mount(const IfsFsHostRuntimeV2 *host);
+static void fat_save_current(void);
 static int v2_enter_operation(void)
 {
-    return !atomic_flag_test_and_set_explicit(&v2_operation_gate,memory_order_acquire);
+    if(atomic_flag_test_and_set_explicit(&v2_operation_gate,memory_order_acquire))return 0;
+    fat_load_default();return 1;
+}
+static int v2_enter_volume(void *token)
+{
+    if(atomic_flag_test_and_set_explicit(&v2_operation_gate,memory_order_acquire))return 0;
+    fat_load_volume(token);return 1;
 }
 static int v2_leave_operation(int rc)
 {
+    fat_save_current();
     atomic_flag_clear_explicit(&v2_operation_gate,memory_order_release);
     return rc;
 }
@@ -604,7 +615,7 @@ static int guarded_common_probe(const IfsFsHostRuntimeV2 *host,
                         uint32_t *detected_variant)
 {
     if (detected_variant) *detected_variant=0u;
-    if (!v2_enter_operation()) return IFS_FS_BUSY;
+    if (!v2_enter_volume(token)) return IFS_FS_BUSY;
     return v2_leave_operation(common_probe(host,detected_variant));
 }
 
@@ -736,13 +747,13 @@ static int common_format(const IfsFsHostRuntimeV2 *host, uint32_t variant,
 static int guarded_common_format(const IfsFsHostRuntimeV2 *host, uint32_t variant,
                          const char *volume_label, uint32_t flags)
 {
-    if (!v2_enter_operation()) return IFS_FS_BUSY;
+    if (!v2_enter_volume(context)) return IFS_FS_BUSY;
     return v2_leave_operation(common_format(host,variant,volume_label,flags));
 }
 
 /* A Common session uses the one FatFs engine directly.
- * Its media context is exclusive; refuse concurrent mounts rather than
- * risk redirecting callers between partitions. Host I/O is copied. */
+ * Its media context is exclusive. Each active lease has its own saved
+ * engine state and host I/O, selected by an opaque generation token. */
 static struct {
     IfsFsHostRuntimeV2 host;
     uintptr_t serial;       /* Never recycle opaque Common mount handles. */
@@ -915,8 +926,9 @@ static int guarded_common_mount(const IfsFsHostRuntimeV2 *host, void **context,
                         IfsFsVolumeInfoV2 *info)
 {
     if (context) *context=NULL;
-    if (!v2_enter_operation()) return IFS_FS_BUSY;
-    return v2_leave_operation(common_mount(host,context,info));
+    if (!v2_enter_volume(context)) return IFS_FS_BUSY;
+    int rc=fat_begin_mount(host);
+    return v2_leave_operation(rc==IFS_FS_OK?common_mount(host,context,info):rc);
 }
 
 static int common_unmount(void *context)
@@ -944,7 +956,7 @@ static int common_unmount(void *context)
 }
 static int guarded_common_unmount(void *context)
 {
-    if (!v2_enter_operation()) return IFS_FS_BUSY;
+    if (!v2_enter_volume(context)) return IFS_FS_BUSY;
     return v2_leave_operation(common_unmount(context));
 }
 
@@ -984,7 +996,7 @@ static int common_stat(void *context, const char *path, IfsFsEntryV2 *out)
 }
 static int guarded_common_stat(void *context, const char *path, IfsFsEntryV2 *out)
 {
-    if (!v2_enter_operation()) return IFS_FS_BUSY;
+    if (!v2_enter_volume(context)) return IFS_FS_BUSY;
     return v2_leave_operation(common_stat(context,path,out));
 }
 
@@ -1006,7 +1018,7 @@ static int common_directory_entry(void *context, const char *path,
 static int guarded_common_directory_entry(void *context, const char *path,
                                   uint32_t index, IfsFsEntryV2 *out)
 {
-    if (!v2_enter_operation()) return IFS_FS_BUSY;
+    if (!v2_enter_volume(context)) return IFS_FS_BUSY;
     return v2_leave_operation(common_directory_entry(context,path,index,out));
 }
 
@@ -1050,7 +1062,7 @@ static int common_file_read(void *context, const char *path, uint64_t offset,
 static int guarded_common_file_read(void *context, const char *path, uint64_t offset,
                             void *destination, uint32_t length)
 {
-    if (!v2_enter_operation()) return IFS_FS_BUSY;
+    if (!v2_enter_volume(context)) return IFS_FS_BUSY;
     return v2_leave_operation(common_file_read(context,path,offset,destination,length));
 }
 
@@ -1074,7 +1086,7 @@ static int common_file_write(void *context, const char *path, uint64_t offset,
 static int guarded_common_file_write(void *context, const char *path, uint64_t offset,
                              const void *source, uint32_t length)
 {
-    if (!v2_enter_operation()) return IFS_FS_BUSY;
+    if (!v2_enter_volume(context)) return IFS_FS_BUSY;
     return v2_leave_operation(common_file_write(context,path,offset,source,length));
 }
 
@@ -1096,7 +1108,7 @@ static int common_create(void *context, const char *path, uint32_t type)
 }
 static int guarded_common_create(void *context, const char *path, uint32_t type)
 {
-    if (!v2_enter_operation()) return IFS_FS_BUSY;
+    if (!v2_enter_volume(context)) return IFS_FS_BUSY;
     return v2_leave_operation(common_create(context,path,type));
 }
 
@@ -1117,7 +1129,7 @@ static int common_remove(void *context, const char *path)
 }
 static int guarded_common_remove(void *context, const char *path)
 {
-    if (!v2_enter_operation()) return IFS_FS_BUSY;
+    if (!v2_enter_volume(context)) return IFS_FS_BUSY;
     return v2_leave_operation(common_remove(context,path));
 }
 
@@ -1139,7 +1151,7 @@ static int common_rename(void *context, const char *old_path,
 static int guarded_common_rename(void *context, const char *old_path,
                          const char *new_path)
 {
-    if (!v2_enter_operation()) return IFS_FS_BUSY;
+    if (!v2_enter_volume(context)) return IFS_FS_BUSY;
     return v2_leave_operation(common_rename(context,old_path,new_path));
 }
 
@@ -1159,7 +1171,7 @@ static int common_truncate(void *context, const char *path, uint64_t length)
 }
 static int guarded_common_truncate(void *context, const char *path, uint64_t length)
 {
-    if (!v2_enter_operation()) return IFS_FS_BUSY;
+    if (!v2_enter_volume(context)) return IFS_FS_BUSY;
     return v2_leave_operation(common_truncate(context,path,length));
 }
 
@@ -1229,7 +1241,7 @@ static int v2_query_volume(void *mounted, IfsFsVolumeInfoV2 *info)
 }
 static int guarded_v2_query_volume(void *mounted, IfsFsVolumeInfoV2 *info)
 {
-    if (!v2_enter_operation()) return IFS_FS_BUSY;
+    if (!v2_enter_volume(context)) return IFS_FS_BUSY;
     return v2_leave_operation(v2_query_volume(mounted,info));
 }
 
@@ -1242,7 +1254,7 @@ static int common_v2_sync(void *volume)
 }
 static int guarded_common_v2_sync(void *volume)
 {
-    if (!v2_enter_operation()) return IFS_FS_BUSY;
+    if (!v2_enter_volume(volume)) return IFS_FS_BUSY;
     return v2_leave_operation(common_v2_sync(volume));
 }
 
@@ -1260,7 +1272,7 @@ static int common_v2_check(void *volume, uint32_t flags, uint64_t *errors)
 static int guarded_common_v2_check(void *volume, uint32_t flags, uint64_t *errors)
 {
     if (errors) *errors=0u;
-    if (!v2_enter_operation()) return IFS_FS_BUSY;
+    if (!v2_enter_volume(volume)) return IFS_FS_BUSY;
     return v2_leave_operation(common_v2_check(volume,flags,errors));
 }
 
@@ -1279,7 +1291,7 @@ static int fr_repair_chains(void *context,uint64_t *repaired);
 static int guarded_common_v2_repair(void *volume, uint32_t flags, uint64_t *repaired)
 {
     if (repaired) *repaired=0u;
-    if (!v2_enter_operation()) return IFS_FS_BUSY;
+    if (!v2_enter_volume(volume)) return IFS_FS_BUSY;
     int rc=common_v2_repair(volume,flags,repaired);
     if(!flags && !fat_repair_copy && repaired && common_session_valid(volume) && common_writable() &&
        (rc==IFS_FS_CORRUPT || rc==IFS_FS_UNSUPPORTED))
@@ -1313,7 +1325,7 @@ static int v2_label(void *mounted, char *out, uint32_t capacity, uint32_t *bytes
 static int guarded_v2_label(void *mounted, char *out, uint32_t capacity, uint32_t *bytes)
 {
     if (bytes) *bytes=0u;
-    if (!v2_enter_operation()) return IFS_FS_BUSY;
+    if (!v2_enter_volume(mounted)) return IFS_FS_BUSY;
     return v2_leave_operation(v2_label(mounted,out,capacity,bytes));
 }
 
@@ -1323,7 +1335,7 @@ static int guarded_v2_label(void *mounted, char *out, uint32_t capacity, uint32_
  * truncated name or switch logical drives. No raw boot-sector edits. */
 static int v2_set_label(void *mounted,const char *label)
 {
-    if (!v2_enter_operation()) return IFS_FS_BUSY;
+    if (!v2_enter_volume(mounted)) return IFS_FS_BUSY;
     if (!common_session_valid(mounted) || !label)
         return v2_leave_operation(IFS_FS_INVALID);
     if(handle_count)return v2_leave_operation(IFS_FS_BUSY);
@@ -1571,7 +1583,7 @@ static int guarded_common_v2_extent_map(void *context,const char *path,
                                 uint32_t capacity,uint32_t *written)
 {
     if (written) *written=0u;
-    if (!v2_enter_operation()) return IFS_FS_BUSY;
+    if (!v2_enter_volume(context)) return IFS_FS_BUSY;
     return v2_leave_operation(common_v2_extent_map(context,path,first_extent,out,capacity,written));
 }
 
@@ -1641,7 +1653,7 @@ static int guarded_common_allocation_map(void *context,uint64_t first,
                                  uint32_t *written)
 {
     if(written)*written=0u;
-    if(!v2_enter_operation())return IFS_FS_BUSY;
+    if(!v2_enter_volume(context))return IFS_FS_BUSY;
     return v2_leave_operation(common_allocation_map(context,first,out,capacity,written));
 }
 static const IfsFsAllocationOpsV2 common_allocation={
@@ -1800,6 +1812,169 @@ static const IfsFsMetadataOpsV2 fat_metadata_ops={
 };
 
 #include "fat12_handles.h"
+
+/* Every active media lease owns its complete engine state. The working
+ * engine addresses remain fixed (FatFs objects contain pointers to volume
+ * and host). The gate makes copying the inactive snapshots atomic with
+ * respect to all native operations, including reentrant host callbacks.
+ * Generations remain global and are never restored from a snapshot. */
+#define FAT_VOLUME_LIMIT 8u
+#define FAT_ENGINE_SNAPSHOT_BYTES 2048u
+extern void ifs_fatfs_save_engine(void *out);
+extern void ifs_fatfs_load_engine(const void *in);
+typedef struct {
+    __typeof__(device) saved_device;
+    __typeof__(volume) saved_volume;
+    __typeof__(selected) saved_selected;
+    __typeof__(bound) saved_bound;
+    __typeof__(short_codepage) saved_short_codepage;
+    __typeof__(fat_civil_offset_minutes) saved_fat_civil_offset_minutes;
+    __typeof__(fat_repair_copy) saved_fat_repair_copy;
+    __typeof__(format_preview) saved_format_preview;
+    __typeof__(preview_boot_seen) saved_preview_boot_seen;
+    __typeof__(preview_boot) saved_preview_boot;
+    __typeof__(listing_dir) saved_listing_dir;
+    __typeof__(listing_path) saved_listing_path;
+    __typeof__(listing_entry) saved_listing_entry;
+    __typeof__(listing_index) saved_listing_index;
+    __typeof__(listing_open) saved_listing_open;
+    __typeof__(listing_valid) saved_listing_valid;
+    __typeof__(listing_have_entry) saved_listing_have_entry;
+    __typeof__(listing_end) saved_listing_end;
+    __typeof__(common_read_failure) saved_common_read_failure;
+    __typeof__(common_session) saved_common_session;
+    __typeof__(handle_count) saved_handle_count;
+    __typeof__(dir_handle_count) saved_dir_handle_count;
+    __typeof__(fat_handles) saved_fat_handles;
+    unsigned char engine[FAT_ENGINE_SNAPSHOT_BYTES];
+} FatLease;
+static FatLease fat_leases[FAT_VOLUME_LIMIT];
+static FatLease *fat_current;
+static void fat_load_lease(FatLease *slot)
+{
+    uintptr_t generation=common_session.serial;
+    if(slot){
+        memcpy(&device,&slot->saved_device,sizeof device);
+        memcpy(&volume,&slot->saved_volume,sizeof volume);
+        memcpy(&selected,&slot->saved_selected,sizeof selected);
+        memcpy(&bound,&slot->saved_bound,sizeof bound);
+        memcpy(&short_codepage,&slot->saved_short_codepage,sizeof short_codepage);
+        memcpy(&fat_civil_offset_minutes,&slot->saved_fat_civil_offset_minutes,sizeof fat_civil_offset_minutes);
+        memcpy(&fat_repair_copy,&slot->saved_fat_repair_copy,sizeof fat_repair_copy);
+        memcpy(&format_preview,&slot->saved_format_preview,sizeof format_preview);
+        memcpy(&preview_boot_seen,&slot->saved_preview_boot_seen,sizeof preview_boot_seen);
+        memcpy(&preview_boot,&slot->saved_preview_boot,sizeof preview_boot);
+        memcpy(&listing_dir,&slot->saved_listing_dir,sizeof listing_dir);
+        memcpy(&listing_path,&slot->saved_listing_path,sizeof listing_path);
+        memcpy(&listing_entry,&slot->saved_listing_entry,sizeof listing_entry);
+        memcpy(&listing_index,&slot->saved_listing_index,sizeof listing_index);
+        memcpy(&listing_open,&slot->saved_listing_open,sizeof listing_open);
+        memcpy(&listing_valid,&slot->saved_listing_valid,sizeof listing_valid);
+        memcpy(&listing_have_entry,&slot->saved_listing_have_entry,sizeof listing_have_entry);
+        memcpy(&listing_end,&slot->saved_listing_end,sizeof listing_end);
+        memcpy(&common_read_failure,&slot->saved_common_read_failure,sizeof common_read_failure);
+        memcpy(&common_session,&slot->saved_common_session,sizeof common_session);
+        memcpy(&handle_count,&slot->saved_handle_count,sizeof handle_count);
+        memcpy(&dir_handle_count,&slot->saved_dir_handle_count,sizeof dir_handle_count);
+        memcpy(&fat_handles,&slot->saved_fat_handles,sizeof fat_handles);
+        ifs_fatfs_load_engine(slot->engine);
+    }else{
+        memset(&device,0,sizeof device);
+        memset(&volume,0,sizeof volume);
+        memset(&selected,0,sizeof selected);
+        memset(&bound,0,sizeof bound);
+        memset(&short_codepage,0,sizeof short_codepage);
+        memset(&fat_civil_offset_minutes,0,sizeof fat_civil_offset_minutes);
+        memset(&fat_repair_copy,0,sizeof fat_repair_copy);
+        memset(&format_preview,0,sizeof format_preview);
+        memset(&preview_boot_seen,0,sizeof preview_boot_seen);
+        memset(&preview_boot,0,sizeof preview_boot);
+        memset(&listing_dir,0,sizeof listing_dir);
+        memset(&listing_path,0,sizeof listing_path);
+        memset(&listing_entry,0,sizeof listing_entry);
+        memset(&listing_index,0,sizeof listing_index);
+        memset(&listing_open,0,sizeof listing_open);
+        memset(&listing_valid,0,sizeof listing_valid);
+        memset(&listing_have_entry,0,sizeof listing_have_entry);
+        memset(&listing_end,0,sizeof listing_end);
+        memset(&common_read_failure,0,sizeof common_read_failure);
+        memset(&common_session,0,sizeof common_session);
+        memset(&handle_count,0,sizeof handle_count);
+        memset(&dir_handle_count,0,sizeof dir_handle_count);
+        memset(&fat_handles,0,sizeof fat_handles);
+        unsigned char empty[FAT_ENGINE_SNAPSHOT_BYTES]={0};
+        ifs_fatfs_load_engine(empty);
+        short_codepage=437u;
+    }
+    common_session.serial=generation;
+    fat_current=slot;
+}
+static void fat_load_default(void)
+{
+    for(unsigned i=0;i<FAT_VOLUME_LIMIT;++i)
+        if(fat_leases[i].saved_common_session.mounted){fat_load_lease(&fat_leases[i]);return;}
+    fat_load_lease(NULL);
+}
+static void fat_load_volume(void *token)
+{
+    for(unsigned i=0;i<FAT_VOLUME_LIMIT;++i)
+        if(fat_leases[i].saved_common_session.mounted &&
+           fat_leases[i].saved_common_session.active_handle==(uintptr_t)token){
+            fat_load_lease(&fat_leases[i]);return;
+        }
+    fat_load_lease(NULL);
+}
+static int fat_begin_mount(const IfsFsHostRuntimeV2 *host)
+{
+    if(!ifs_fs_host_v2_valid(host))return IFS_FS_INVALID;
+    FatLease *free_slot=NULL;
+    for(unsigned i=0;i<FAT_VOLUME_LIMIT;++i){
+        FatLease *slot=&fat_leases[i];
+        if(slot->saved_common_session.mounted){
+            const IfsFsHostRuntimeV2 *other=&slot->saved_common_session.host;
+            /* The privileged host must still enforce exclusive ownership
+             * across distinct opaque media identities. Reject duplicates
+             * of the same callback/context even on read-only leases. */
+            if(other->context==host->context && other->read_at==host->read_at)
+                return IFS_FS_BUSY;
+        }else if(!free_slot)free_slot=slot;
+    }
+    if(!free_slot)return IFS_FS_BUSY;
+    fat_load_lease(NULL);fat_current=free_slot;return IFS_FS_OK;
+}
+static void fat_save_current(void)
+{
+    if(!fat_current)return;
+    if(!common_session.mounted){
+        memset(fat_current,0,sizeof *fat_current);fat_current=NULL;return;
+    }
+    FatLease *slot=fat_current;
+    memcpy(&slot->saved_device,&device,sizeof device);
+    memcpy(&slot->saved_volume,&volume,sizeof volume);
+    memcpy(&slot->saved_selected,&selected,sizeof selected);
+    memcpy(&slot->saved_bound,&bound,sizeof bound);
+    memcpy(&slot->saved_short_codepage,&short_codepage,sizeof short_codepage);
+    memcpy(&slot->saved_fat_civil_offset_minutes,&fat_civil_offset_minutes,sizeof fat_civil_offset_minutes);
+    memcpy(&slot->saved_fat_repair_copy,&fat_repair_copy,sizeof fat_repair_copy);
+    memcpy(&slot->saved_format_preview,&format_preview,sizeof format_preview);
+    memcpy(&slot->saved_preview_boot_seen,&preview_boot_seen,sizeof preview_boot_seen);
+    memcpy(&slot->saved_preview_boot,&preview_boot,sizeof preview_boot);
+    memcpy(&slot->saved_listing_dir,&listing_dir,sizeof listing_dir);
+    memcpy(&slot->saved_listing_path,&listing_path,sizeof listing_path);
+    memcpy(&slot->saved_listing_entry,&listing_entry,sizeof listing_entry);
+    memcpy(&slot->saved_listing_index,&listing_index,sizeof listing_index);
+    memcpy(&slot->saved_listing_open,&listing_open,sizeof listing_open);
+    memcpy(&slot->saved_listing_valid,&listing_valid,sizeof listing_valid);
+    memcpy(&slot->saved_listing_have_entry,&listing_have_entry,sizeof listing_have_entry);
+    memcpy(&slot->saved_listing_end,&listing_end,sizeof listing_end);
+    memcpy(&slot->saved_common_read_failure,&common_read_failure,sizeof common_read_failure);
+    memcpy(&slot->saved_common_session,&common_session,sizeof common_session);
+    memcpy(&slot->saved_handle_count,&handle_count,sizeof handle_count);
+    memcpy(&slot->saved_dir_handle_count,&dir_handle_count,sizeof dir_handle_count);
+    memcpy(&slot->saved_fat_handles,&fat_handles,sizeof fat_handles);
+    ifs_fatfs_save_engine(slot->engine);
+}
+
 
 static const IfsFsGroupHeaderV2 *common_v2_query(
     uint32_t id, uint32_t minimum, uint32_t maximum)

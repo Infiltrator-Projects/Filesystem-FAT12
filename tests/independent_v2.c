@@ -638,6 +638,53 @@ static void maintenance_suite(Image *i,unsigned width,const IfsFsModuleApiV2 *ap
     puts("INDEPENDENT METADATA, RELOCATION, REPAIR, SCRUB, TRIM AND RETIRE PASS");
 }
 
+
+/* Interleaved operations, live handles and directory cursors on distinct
+ * images must survive context switches without touching the other image. */
+static void multi_volume_suite(unsigned width,size_t bytes)
+{
+    Image a={.bytes=bytes,.sector=512},b={.bytes=bytes,.sector=512};
+    a.p=calloc(1,bytes);b.p=calloc(1,bytes);REQUIRE(a.p && b.p);
+    IfsFsHostRuntimeV2 ha=host(&a),hb=host(&b);
+    IfsFsVolumeInfoV2 ia={.structure_bytes=sizeof ia},ib={.structure_bytes=sizeof ib};
+    void *va=NULL,*vb=NULL,*duplicate=NULL,*fa=NULL,*fb=NULL,*cursor=NULL;
+    OK(vol->format(&ha,width,NULL,0));OK(vol->format(&hb,width,NULL,0));
+    OK(fs->mount(&ha,&va,&ia));OK(fs->mount(&hb,&vb,&ib));REQUIRE(va && vb && va!=vb);
+    REQUIRE(fs->mount(&ha,&duplicate,&ia)==IFS_FS_BUSY && !duplicate);
+    OK(fs->create(va,"/ALPHA.TXT",IFS_FS_ENTRY_FILE));
+    OK(fs->create(vb,"/BETA.TXT",IFS_FS_ENTRY_FILE));
+    OK(handles->open(va,"/ALPHA.TXT",IFS_FS_OPEN_READ|IFS_FS_OPEN_WRITE,&fa));
+    OK(handles->open(vb,"/BETA.TXT",IFS_FS_OPEN_READ|IFS_FS_OPEN_WRITE,&fb));
+    REQUIRE(fa!=fb);
+    uint32_t n=0;char data[4];
+    unsigned before=b.writes;
+    OK(handles->pwrite(va,fa,0,"AAAA",4,&n));REQUIRE(n==4 && b.writes==before);
+    before=a.writes;
+    OK(handles->pwrite(vb,fb,0,"BBBB",4,&n));REQUIRE(n==4 && a.writes==before);
+    for(unsigned j=0;j<20;++j){
+        OK(handles->pread(va,fa,0,data,4,&n));REQUIRE(n==4 && !memcmp(data,"AAAA",4));
+        OK(handles->pread(vb,fb,0,data,4,&n));REQUIRE(n==4 && !memcmp(data,"BBBB",4));
+        REQUIRE(handles->pread(va,fb,0,data,4,&n)==IFS_FS_INVALID);
+    }
+    REQUIRE(fs->unmount(va)==IFS_FS_BUSY);
+    OK(handles->close(va,fa));OK(handles->close(vb,fb));
+    OK(handles->open_dir(va,"/",&cursor));
+    OK(vol->set_label(vb,"SECOND"));
+    char name[64];IfsFsEntryV2 e={.structure_bytes=sizeof e,.name=name,.name_capacity=sizeof name};
+    OK(handles->next_dir(va,cursor,&e));REQUIRE(!strcmp(name,"ALPHA.TXT"));
+    OK(handles->close_dir(va,cursor));OK(fs->unmount(va));
+    REQUIRE(fs->stat(va,"/ALPHA.TXT",&e)==IFS_FS_INVALID);
+    OK(fs->read(vb,"/BETA.TXT",0,data,4));REQUIRE(!memcmp(data,"BBBB",4));
+    OK(fs->mount(&ha,&va,&ia));
+    OK(fs->read(va,"/ALPHA.TXT",0,data,4));REQUIRE(!memcmp(data,"AAAA",4));
+    REQUIRE(fs->stat(va,"/BETA.TXT",&e)==IFS_FS_NOT_FOUND);
+    REQUIRE(fs->stat(vb,"/ALPHA.TXT",&e)==IFS_FS_NOT_FOUND);
+    uint64_t errors=99;OK(vol->check(va,0,&errors));REQUIRE(!errors);
+    OK(vol->check(vb,0,&errors));REQUIRE(!errors);
+    OK(fs->unmount(vb));OK(fs->unmount(va));free(a.p);free(b.p);
+    puts("INDEPENDENT SIMULTANEOUS VOLUME ISOLATION PASS");
+}
+
 int main(int argc,char **argv)
 {
     REQUIRE(argc==3 || argc==5);
@@ -653,7 +700,7 @@ int main(int argc,char **argv)
     Image i={.bytes=width==12u?1440u*1024u:16u*1024u*1024u,.sector=512};
     i.p=calloc(1,i.bytes);REQUIRE(i.p);
     int rc=0;
-    if(argc==3){model_suite(&i,width);maintenance_suite(&i,width,api);boot_state_suite(&i,width);boundary_suite(width);options_suite(&i,width,api);dos1_suite(width);}
+    if(argc==3){model_suite(&i,width);multi_volume_suite(width,i.bytes);maintenance_suite(&i,width,api);boot_state_suite(&i,width);boundary_suite(width);options_suite(&i,width,api);dos1_suite(width);}
     else if(!strcmp(argv[3],"namespace-audit"))rc=namespace_audit(&i,width,argv[4]);
     else {REQUIRE(!strcmp(argv[3],"native") || !strcmp(argv[3],"foreign"));exchange(&i,width,argv[3],argv[4]);}
     free(i.p);REQUIRE(!dlclose(lib));return rc;
