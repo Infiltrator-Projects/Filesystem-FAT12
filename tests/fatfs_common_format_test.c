@@ -101,8 +101,21 @@ static int relocation_regression(const IfsFsModuleApiV2 *api,IfsFsHostRuntimeV2 
     void *session=NULL,*plan=NULL;
     int rc=1;
 #define RELOC_CHECK(x) do{if(!(x)){fprintf(stderr,"FAT12 relocation line %d: %s\n",__LINE__,#x);goto cleanup;}}while(0)
-    for(unsigned pass=0u;pass<3u;++pass){
+    for(unsigned pass=0u;pass<4u;++pass){
         RELOC_CHECK(vol->format(io,12u,NULL,0u)==IFS_FS_OK);
+        uint8_t foreign_boot[512];
+        if(pass==3u){
+            /* An ordinary FAT volume may reserve more than one sector.
+             * Remove the private OEM marker and erase the journal area.
+             * The provider must not recreate either during relocation. */
+            uint8_t blank[512]={0};
+            RELOC_CHECK(pread(disk->fd,foreign_boot,512u,0)==512);
+            memcpy(foreign_boot+3,"MSDOS5.0",8u);
+            RELOC_CHECK(pwrite(disk->fd,foreign_boot,512u,0)==512);
+            for(unsigned n=1;n<64u;++n)
+                RELOC_CHECK(pwrite(disk->fd,blank,512u,(off_t)n*512u)==512);
+            RELOC_CHECK(fsync(disk->fd)==0);
+        }
         RELOC_CHECK(fs->mount(io,&session,&info)==IFS_FS_OK);
         const uint32_t unit=info.block_bytes;
         if(pass){
@@ -165,6 +178,14 @@ static int relocation_regression(const IfsFsModuleApiV2 *api,IfsFsHostRuntimeV2 
         RELOC_CHECK(fs->mount(&ro,&session,&info)==IFS_FS_OK);
         uint8_t boot[512];
         RELOC_CHECK(pread(disk->fd,boot,sizeof boot,0)==(ssize_t)sizeof boot);
+        if(pass==3u){
+            RELOC_CHECK(!memcmp(boot,foreign_boot,512u));
+            uint8_t blank[512]={0},sector_data[512];
+            for(unsigned n=1;n<64u;++n){
+                RELOC_CHECK(pread(disk->fd,sector_data,512u,(off_t)n*512u)==512);
+                RELOC_CHECK(!memcmp(sector_data,blank,512u));
+            }
+        }
         const uint32_t reserved=read16(boot+14),fat_sectors=read16(boot+22),
             data_sector=reserved+boot[16]*fat_sectors+(read16(boot+17)*32u+511u)/512u;
         for(unsigned f=0u;f<2u;++f){

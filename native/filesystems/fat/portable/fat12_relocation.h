@@ -8,8 +8,9 @@
  * journal. The standard FAT layout remains directly interoperable.
  *
  * Journal-enabled FAT12 volumes support regular file relocation through
- * nested directories. Directory clusters stay pinned; foreign layouts
- * are not silently rewritten using a weaker transaction path. Read-only planning is allowed;
+ * nested directories. Directory clusters stay pinned. Standard FAT media
+ * without a journal use ordered whole-file copy-on-write relocation;
+ * interrupted foreign moves can leave orphaned allocation, not a redo log. Read-only planning is allowed;
  * a new plan is mandatory on an exclusive writable session.
  */
 #ifndef IFS_FAT12_NATIVE_RELOCATION_H
@@ -29,7 +30,7 @@ typedef struct {
     IfsClassicFatVolume geometry;
     uint32_t identity,file_count,slot_count,free_count,policy;
     uint64_t fat_digest;
-    int executed;
+    int executed,journal;
     FatRelocFile files[FR_FILES];
     FatRelocSlot slots[FR_SLOTS];
     uint16_t owner[FR_SLOTS];
@@ -65,7 +66,7 @@ static int fr_geometry(const IfsFsHostRuntimeV2 *h,IfsClassicFatVolume *g)
         return probe.error==IFS_FS_OK?IFS_FS_CORRUPT:probe.error;
     if(g->cluster_count+2u>FR_SLOTS || !g->cluster_bytes ||
        g->cluster_bytes>65536u ||
-       g->fat_copies!=2u ||
+       !g->fat_copies || g->fat_copies>2u ||
        h->logical_sector_bytes!=g->bytes_per_sector ||
        h->physical_sector_bytes!=g->bytes_per_sector)
         return IFS_FS_UNSUPPORTED;
@@ -132,13 +133,48 @@ static int fr_record(void *context,const uint8_t *e,uint32_t ds,uint32_t off)
     ++p->file_count;
     return IFS_FS_OK;
 }
+/* On ordinary FAT, leave the old chain wholly intact until a new chain
+ * is durable. Reserve disjoint, initially free target runs; do not count
+ * hypothetical future reclaimed clusters as available. A full or severely
+ * fragmented volume may honestly return NO_SPACE rather than risk data. */
+static int fr_plan_foreign(FatRelocPlan *p,const IfsFsHostRuntimeV2 *h)
+{
+    uint32_t limit=p->geometry.cluster_count+2u;
+    for(uint32_t i=0u;i<p->file_count;++i){
+        if(fr_cancel(h))return IFS_FS_BUSY;
+        FatRelocFile *f=&p->files[i];
+        uint32_t first=p->slots[f->first].cluster;
+        f->reserve=p->policy?(uint16_t)((f->count+9u)/10u):0u;
+        uint32_t need=(uint32_t)f->count+f->reserve;
+        int contiguous=first+need<=limit;
+        for(uint32_t n=0u;contiguous && n<f->count;++n)
+            if(p->slots[f->first+n].cluster!=first+n)contiguous=0;
+        for(uint32_t n=f->count;contiguous && n<need;++n)
+            if(p->owner[first+n])contiguous=0;
+        if(!contiguous){
+            uint32_t run=0u,c;
+            for(c=2u;c<limit;++c){
+                if(fr_cancel(h))return IFS_FS_BUSY;
+                run=p->owner[c]?0u:run+1u;
+                if(run==need)break;
+            }
+            if(c==limit)return IFS_FS_NO_SPACE;
+            first=c+1u-need;
+            for(uint32_t n=0u;n<need;++n)p->owner[first+n]=FR_PIN;
+        }else{
+            for(uint32_t n=f->count;n<need;++n)p->owner[first+n]=FR_PIN;
+        }
+        f->target=(uint16_t)first;
+    }
+    return IFS_FS_OK;
+}
 static int fr_plan(void *context,const char *path,uint32_t policy,void **out)
 {
     if(!out)return IFS_FS_INVALID;
     *out=NULL;
     if(!common_session_valid(context) || !path)return IFS_FS_INVALID;
-    if(path[0]!='/' || path[1] || (policy!=0u && policy!=10u) ||
-       !common_session.journal_present)return IFS_FS_UNSUPPORTED;
+    if(path[0]!='/' || path[1] || (policy!=0u && policy!=10u))
+        return IFS_FS_UNSUPPORTED;
     if(common_session.reloc_plan || fat_reloc_generation==UINTPTR_MAX)return IFS_FS_BUSY;
     const IfsFsHostRuntimeV2 *h=&common_session.host;
     IfsClassicFatVolume g;
@@ -147,10 +183,12 @@ static int fr_plan(void *context,const char *path,uint32_t policy,void **out)
     rc=common_check(context,&errors);if(rc!=IFS_FS_OK)return rc;
     if(errors)return IFS_FS_CORRUPT;
     uint32_t identity=0u;
-    rc=fj_identity(h,&g,&identity);if(rc!=IFS_FS_OK)return rc;
-    uint8_t header[4096];
-    rc=fj_select(h,&g,identity,header);if(rc!=IFS_FS_OK)return rc;
-    if(fj_u32(header+12))return IFS_FS_CORRUPT;
+    if(common_session.journal_present){
+        rc=fj_identity(h,&g,&identity);if(rc!=IFS_FS_OK)return rc;
+        uint8_t header[4096];
+        rc=fj_select(h,&g,identity,header);if(rc!=IFS_FS_OK)return rc;
+        if(fj_u32(header+12))return IFS_FS_CORRUPT;
+    }
     const uint32_t sector=g.bytes_per_sector,unit=g.cluster_bytes;
     const uint32_t fat_bytes=(uint32_t)g.sectors_per_fat*sector;
     const uint32_t limit=g.cluster_count+2u;
@@ -159,6 +197,7 @@ static int fr_plan(void *context,const char *path,uint32_t policy,void **out)
     uint8_t *data=h->allocate(h->context,unit);
     if(!p || !fat || !data){rc=IFS_FS_NO_MEMORY;goto done;}
     memset(p,0,sizeof(*p));p->geometry=g;p->identity=identity;p->policy=policy;
+    p->journal=common_session.journal_present;
     rc=ifs_fs_host_read_bytes_v2(h,g.fat_offset,fat,fat_bytes);
     if(rc!=IFS_FS_OK)goto done;
     p->fat_digest=fr_hash(fat,fat_bytes);
@@ -175,6 +214,10 @@ static int fr_plan(void *context,const char *path,uint32_t policy,void **out)
             if(value<0xff0u || value>0xff7u){rc=IFS_FS_CORRUPT;goto done;}
             p->owner[c]=FR_PIN;
         }
+    }
+    if(!p->journal){
+        rc=fr_plan_foreign(p,h);if(rc!=IFS_FS_OK)goto done;
+        goto publish;
     }
     /* Unlike an allocate-new-file strategy, the goal may occupy existing
      * movable file clusters. Execution resolves these overlaps through a
@@ -202,6 +245,7 @@ static int fr_plan(void *context,const char *path,uint32_t policy,void **out)
                 }
         }
     }
+publish:
     common_session.reloc_plan=p;common_session.reloc_token=++fat_reloc_generation;
     *out=(void *)common_session.reloc_token;p=NULL;rc=IFS_FS_OK;
 done:
@@ -282,6 +326,89 @@ static int fr_move(FatRelocPlan *p,uint32_t slot,uint32_t dest,
     *moved+=remaining<unit?remaining:unit;
     return IFS_FS_OK;
 }
+/* Publish only bits changed by this stage, preserving unrelated packed
+ * entries and mirror padding. Whole-sector I/O is required; all mirrors
+ * reach durable storage before changing the live directory pointer. */
+static int fr_foreign_fat(const IfsFsHostRuntimeV2 *h,const IfsClassicFatVolume *g,
+                          uint8_t *fat,const uint8_t *after)
+{
+    uint32_t sector=g->bytes_per_sector,width=g->sectors_per_fat;
+    uint32_t base=(uint32_t)(g->fat_offset/sector);
+    uint8_t block[4096],verify[4096];
+    for(uint32_t copy=g->fat_copies;copy>0u;--copy){
+        for(uint32_t n=0u;n<width;++n){
+            const uint8_t *old=fat+(size_t)n*sector,*now=after+(size_t)n*sector;
+            if(!memcmp(old,now,sector))continue;
+            uint32_t target=base+(copy-1u)*width+n;
+            int rc=fj_read(h,g,target,block);if(rc!=IFS_FS_OK)return rc;
+            for(uint32_t k=0u;k<sector;++k){
+                uint8_t mask=(uint8_t)(old[k]^now[k]);
+                if((block[k]&mask)!=(old[k]&mask))return IFS_FS_CORRUPT;
+                block[k]=(uint8_t)((block[k]&~mask)|(now[k]&mask));
+            }
+            rc=fj_write(h,g,target,block);if(rc!=IFS_FS_OK)return rc;
+            rc=fj_read(h,g,target,verify);if(rc!=IFS_FS_OK)return rc;
+            if(memcmp(block,verify,sector))return IFS_FS_IO_ERROR;
+        }
+    }
+    int rc=fj_flush(h);
+    if(rc==IFS_FS_OK)memcpy(fat,after,(size_t)width*sector);
+    return rc;
+}
+/* Canonical FAT without an on-disk journal: copy every cluster, verify
+ * payload, allocate the replacement chain durably, switch ONE directory
+ * sector, flush it, then release the old chain. At every durable stage
+ * the live file points to a complete payload. An interrupted move may
+ * leave orphaned clusters or mirror discrepancies needing native repair.
+ * Do not claim journal replay for such media. */
+static int fr_foreign_file(FatRelocPlan *p,FatRelocFile *f,uint8_t *fat,
+                            uint8_t *after,uint8_t *data,uint8_t *copy,uint64_t *moved)
+{
+    const IfsFsHostRuntimeV2 *h=&common_session.host;
+    const IfsClassicFatVolume *g=&p->geometry;
+    uint32_t unit=g->cluster_bytes,sector=g->bytes_per_sector;
+    size_t bytes=(size_t)g->sectors_per_fat*sector;
+    if(p->slots[f->first].cluster==f->target)return IFS_FS_OK;
+    uint8_t dir[4096],verify[4096];
+    int rc=fj_read(h,g,f->directory_sector,dir);if(rc!=IFS_FS_OK)return rc;
+    uint8_t *e=dir+f->directory_offset;
+    if(!e[0] || e[0]==0xe5u || (e[11]&0x18u) || e[11]==0x0fu ||
+       fj_u16(e+20) || fj_u16(e+26)!=p->slots[f->first].cluster ||
+       fj_u32(e+28)!=f->size)return IFS_FS_CORRUPT;
+    for(uint32_t n=0u;n<f->count;++n){
+        FatRelocSlot *s=&p->slots[f->first+n];
+        uint32_t target=f->target+n;
+        if(fr_cancel(h))return IFS_FS_BUSY;
+        if(fr_entry(fat,target))return IFS_FS_CORRUPT;
+        rc=ifs_fs_host_read_bytes_v2(h,fr_offset(g,s->cluster),data,unit);
+        if(rc!=IFS_FS_OK)return rc;
+        if(fr_hash(data,unit)!=s->digest)return IFS_FS_CORRUPT;
+        rc=ifs_fs_host_write_bytes_v2(h,fr_offset(g,target),data,unit);
+        if(rc!=IFS_FS_OK)return rc;
+        rc=ifs_fs_host_read_bytes_v2(h,fr_offset(g,target),copy,unit);
+        if(rc!=IFS_FS_OK)return rc;
+        if(memcmp(data,copy,unit))return IFS_FS_IO_ERROR;
+    }
+    rc=fj_flush(h);if(rc!=IFS_FS_OK)return rc;
+    if(fr_cancel(h))return IFS_FS_BUSY;
+    memcpy(after,fat,bytes);
+    for(uint32_t n=0u;n<f->count;++n)
+        fr_set(after,f->target+n,(uint16_t)(n+1u<f->count?f->target+n+1u:0xfffu));
+    rc=fr_foreign_fat(h,g,fat,after);if(rc!=IFS_FS_OK)return rc;
+    /* No cancellation from allocation publication through reclamation. */
+    fj_p16(e+26,f->target);
+    rc=fj_write(h,g,f->directory_sector,dir);if(rc!=IFS_FS_OK)return rc;
+    rc=fj_flush(h);if(rc!=IFS_FS_OK)return rc;
+    rc=fj_read(h,g,f->directory_sector,verify);if(rc!=IFS_FS_OK)return rc;
+    if(memcmp(dir,verify,sector))return IFS_FS_IO_ERROR;
+    memcpy(after,fat,bytes);
+    for(uint32_t n=0u;n<f->count;++n)
+        fr_set(after,p->slots[f->first+n].cluster,0u);
+    rc=fr_foreign_fat(h,g,fat,after);if(rc!=IFS_FS_OK)return rc;
+    for(uint32_t n=0u;n<f->count;++n)p->slots[f->first+n].cluster=(uint16_t)(f->target+n);
+    *moved+=f->size;
+    return IFS_FS_OK;
+}
 static int fr_execute(void *context,void *token,uint64_t *moved)
 {
     if(!moved)return IFS_FS_INVALID;
@@ -307,6 +434,13 @@ static int fr_execute(void *context,void *token,uint64_t *moved)
     IfsFatfsIo io=device;
     if(detach()!=0){rc=IFS_FS_IO_ERROR;goto done;}
     p->executed=-1;
+    if(!p->journal){
+        for(uint32_t i=0u;i<p->file_count;++i){
+            rc=fr_foreign_file(p,&p->files[i],fat,after,data,copy,moved);
+            if(rc!=IFS_FS_OK)goto fault;
+        }
+        goto remount;
+    }
     uint32_t scratch_cursor=2u;
     for(uint32_t i=0u;i<p->file_count;++i){
         const FatRelocFile *f=&p->files[i];
@@ -329,12 +463,14 @@ static int fr_execute(void *context,void *token,uint64_t *moved)
             if(rc!=IFS_FS_OK)goto fault;
         }
     }
+remount:
     if(attach(&io)!=0){rc=IFS_FS_IO_ERROR;goto fault;}
     p->executed=1;rc=IFS_FS_OK;goto done;
 fault:
     /* A failed checkpoint may still have a committed redo record. Refuse
      * further operations on this session. A fresh writable mount replays
-     * the record; already completed moves remain a valid FAT filesystem. */
+     * the record on journaled media. Foreign media require ordinary FAT
+     * integrity checking if an interrupted move left allocated orphans. */
     common_session.mutation_fault=1;
 done:
     if(copy)h->release(h->context,copy);
