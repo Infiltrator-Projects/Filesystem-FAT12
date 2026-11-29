@@ -118,7 +118,7 @@ int main(void)
     host.flush=flush_media;
     CHECK(ifs_fs_host_v2_valid(&host));
     CHECK(volume_ops->format(&host,16u,NULL,0u)==IFS_FS_UNSUPPORTED);
-    CHECK(volume_ops->format(&host,12u,"NOT-SUPPORTED",0u)==IFS_FS_UNSUPPORTED);
+    CHECK(volume_ops->format(&host,12u,"NOT-SUPPORTED",0u)==IFS_FS_INVALID);
     CHECK(volume_ops->format(&host,12u,NULL,1u)==IFS_FS_UNSUPPORTED);
     CHECK(writes==0u);
     uint32_t variant=0u;

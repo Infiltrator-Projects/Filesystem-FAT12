@@ -389,7 +389,7 @@ static int preview_matches_format(void)
     return clusters>4085u && clusters<65525u;
 #endif
 }
-static int format_volume(const IfsFatfsIo *io,uint32_t cluster_bytes)
+static int format_volume(const IfsFatfsIo *io,uint32_t cluster_bytes,const char *label)
 {
     uint8_t work[4096];
     MKFS_PARM options={FM_FAT|FM_SFD,2u,1u,512u,0u};
@@ -438,6 +438,7 @@ static int format_volume(const IfsFatfsIo *io,uint32_t cluster_bytes)
     if (f_mount(&volume,"0:",1)!=FR_OK || volume.fs_type!=REQUIRED_FS ||
         volume.n_fatent<3u || !mounted_bounds_valid())
         goto done;
+    if (label && label[0] && f_setlabel(label)!=FR_OK) goto done;
     good=1;
 done:
     format_preview=0;
@@ -603,8 +604,13 @@ static int common_format(const IfsFsHostRuntimeV2 *host, uint32_t variant,
         return IFS_FS_ACCESS;
     if (selected || bound) return IFS_FS_BUSY;
     if (flags) return IFS_FS_UNSUPPORTED;
-    if (variant != 12u || (volume_label && volume_label[0]))
-        return IFS_FS_UNSUPPORTED;
+    if (variant != 12u) return IFS_FS_UNSUPPORTED;
+    if (volume_label && volume_label[0]) {
+        unsigned n=0u;
+        while(n<=44u && volume_label[n]) ++n;
+        if(n>44u) return IFS_FS_INVALID;
+        if(f_ifs_validate_label(volume_label)!=FR_OK) return IFS_FS_INVALID;
+    }
     /* Verified logical geometry is mandatory; never guess blank-media size. */
     const uint32_t sector_bytes=host->logical_sector_bytes;
     if (sector_bytes!=512u && sector_bytes!=1024u &&
@@ -617,7 +623,7 @@ static int common_format(const IfsFsHostRuntimeV2 *host, uint32_t variant,
     io.write_at = common_write;
     io.flush = common_flush;
     io.fat_timestamp = common_timestamp;
-    if(format_volume(&io,0u)!=0)return IFS_FS_IO_ERROR;
+    if(format_volume(&io,0u,volume_label)!=0)return IFS_FS_IO_ERROR;
     IfsClassicFatVolume geometry;
     IfsFatV2ProbeIo probe_io={host,IFS_FS_OK};
     IfsClassicFatIo input={common_probe_read,&probe_io,host->volume_bytes};
