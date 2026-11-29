@@ -29,3 +29,11 @@ IFS_INTRINSIC char *strchr(const char *s,int c) {
     const char ch=(char)c;
     for(;;++s) {if(*s==ch) return (char *)s; if(!*s) return 0;}
 }
+
+/* Bytewise C comparison for the provider's mount-local directory cursor.
+ * Keep this implementation freestanding: the firmware loader has no libc. */
+IFS_INTRINSIC int strcmp(const char *left,const char *right) {
+    const unsigned char *a=(const unsigned char *)left,*b=(const unsigned char *)right;
+    while(*a && *a==*b){++a;++b;}
+    return (int)*a-(int)*b;
+}
