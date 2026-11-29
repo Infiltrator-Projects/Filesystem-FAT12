@@ -26,5 +26,5 @@ int ifs_classic_fat_check(const IfsClassicFatIo *,const IfsClassicFatVolume *,
 typedef int (*IfsClassicFatWriteAt)(void *,uint64_t,const void *,uint32_t);
 typedef int (*IfsClassicFatFlush)(void *);
 int ifs_classic_fat_repair_mirrors(const IfsClassicFatIo *,
-    const IfsClassicFatVolume *,IfsClassicFatWriteAt,IfsClassicFatFlush,uint32_t *);
+    const IfsClassicFatVolume *,IfsClassicFatWriteAt,IfsClassicFatFlush,uint32_t *,uint32_t);
 #endif

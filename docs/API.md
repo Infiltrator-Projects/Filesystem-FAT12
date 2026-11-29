@@ -55,3 +55,7 @@ FAT has no stored timezone; Common V2 carries Unix epoch nanoseconds but
 has no timezone offset. The provider uses a deterministic UTC civil-time
 mapping, preserving the FAT field precision. Local-time interpretation of
 foreign media needs a host-level timezone convention.
+
+## Canonical Common V2 mount options
+
+With the Common V2 provider-options suffix, set `options_format_id` to `fat12` and supply 16 native-endian bytes: four 32-bit words: version (1), signed civil-minus-UTC minutes (-1440 through 1440, default 0), repair FAT copy (0 automatic or 1-based copy number), reserved zero. The provider validates and copies these settings before mounting or formatting. On-media timestamps use the selected civil time; metadata remains UTC Unix epoch nanoseconds. The setting is fixed for the mount (no implicit host timezone or DST guess). Explicit repair selection is opt-in and the selected copy must pass independent allocation ownership checks. Without a selection, different consistent FAT copies remain an error. The provider never silently chooses one. No legacy ABI or runtime dependency is introduced.

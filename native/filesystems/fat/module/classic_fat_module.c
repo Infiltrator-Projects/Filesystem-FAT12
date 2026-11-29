@@ -321,10 +321,10 @@ int ifs_classic_fat_check(const IfsClassicFatIo *io,
 int ifs_classic_fat_repair_mirrors(
     const IfsClassicFatIo *io,const IfsClassicFatVolume *volume,
     IfsClassicFatWriteAt write_at,IfsClassicFatFlush flush,
-    uint32_t *repaired)
+    uint32_t *repaired,uint32_t selected_copy)
 {
 #if IFS_CLASSIC_FAT_BITS != 12
-    (void)io;(void)volume;(void)write_at;(void)flush;(void)repaired;
+    (void)io;(void)volume;(void)write_at;(void)flush;(void)repaired;(void)selected_copy;
     return 2;
 #else
     IfsClassicFatVolume candidate;
@@ -337,6 +337,7 @@ int ifs_classic_fat_repair_mirrors(
         return -1;
     *repaired=0u;
     if(volume->fat_copies<2u) return 2;
+    if(selected_copy>volume->fat_copies)return 1;
     fat_bytes=(uint64_t)volume->sectors_per_fat*volume->bytes_per_sector;
     /* The FAT12 allocation domain is at most 4,084 data clusters.
      * Reject abusive FAT padding instead of scanning an unbounded target. */
@@ -351,13 +352,20 @@ int ifs_classic_fat_repair_mirrors(
     const uint64_t used_bytes=(uint64_t)max+max/2u+2u;
     if(used_bytes>fat_bytes)return -1;
     if(bounded_read(io,0,boot,sizeof boot)!=0)return -1;
+    uint8_t expected_media=boot[21];
+    if(!le16(boot+11)){
+        /* DOS 1.x media type is encoded in FAT[0], not boot code. */
+        if(bounded_read(io,volume->fat_offset,first,1u)!=0)return -1;
+        expected_media=first[0];
+    }
     uint64_t authority=0u;
     for(uint32_t copy=0u;copy<volume->fat_copies;++copy){
+        if(selected_copy && copy+1u!=selected_copy)continue;
         candidate=*volume;
         candidate.fat_offset=volume->fat_offset+(uint64_t)copy*fat_bytes;
         candidate.fat_copies=1u;
         if(bounded_read(io,candidate.fat_offset,first,sizeof first)!=0)return -1;
-        if(first[0]!=boot[21] || (first[1]&15u)!=15u ||
+        if(first[0]!=expected_media || (first[1]&15u)!=15u ||
            ((uint16_t)(first[1]>>4)|((uint16_t)first[2]<<4))<0xff8u)continue;
         if(ifs_classic_fat_check(io,&candidate,&errors)!=0)return -1;
         if(errors)continue;

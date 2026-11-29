@@ -475,6 +475,62 @@ static void boundary_suite(unsigned width)
     }
     puts("CLASSIC FAT WIDTH BOUNDARIES AND MEDIA DESCRIPTOR PASS");
 }
+static uint64_t timezone_clock(void *ctx){(void)ctx;return UINT64_C(946683000000000000);}
+static void options_suite(Image *i,unsigned width,const IfsFsModuleApiV2 *api)
+{
+    const IfsFsMetadataOpsV2 *meta=(const void*)ifs_fs_group_v2(api,IFS_FS_GROUP_METADATA);
+    IfsFsHostRuntimeV2 h=host(i);void *v=NULL;IfsFsVolumeInfoV2 info={.structure_bytes=sizeof info};
+    uint32_t options[4]={1,60,0,0};
+    h.options_format_id=width==12u?"fat12":"fat16";h.options_data=options;h.options_bytes=sizeof options;
+    h.capabilities|=IFS_FS_HOST_CLOCK;h.monotonic_ns=timezone_clock;h.realtime_ns=timezone_clock;
+    OK(vol->format(&h,width,NULL,0));OK(fs->mount(&h,&v,&info));
+    OK(fs->create(v,"/ZONE.TXT",IFS_FS_ENTRY_FILE));OK(fs->write(v,"/ZONE.TXT",0,"z",1));
+    IfsFsMetadataV2 got={.structure_bytes=sizeof got};
+    OK(meta->get(v,"/ZONE.TXT",&got));REQUIRE(got.modified_ns==(int64_t)timezone_clock(NULL));
+    Geometry g=geometry(i,width);
+    unsigned char *e=root_entry(i,&g,"ZONE    TXT");
+    REQUIRE(e && le16(e+24)==0x2821u && le16(e+22)==(30u<<5));
+    IfsFsMetadataV2 set={.structure_bytes=sizeof set,.mask=IFS_FS_METADATA_CREATED|IFS_FS_METADATA_MODIFIED,
+        .created_ns=INT64_C(946683002340000000),.modified_ns=INT64_C(946683002000000000)};
+    OK(meta->set(v,"/ZONE.TXT",&set));OK(meta->get(v,"/ZONE.TXT",&got));
+    REQUIRE(got.created_ns==set.created_ns && got.modified_ns==set.modified_ns);
+    OK(fs->unmount(v));
+    IfsFsHostRuntimeV2 utc=host(i);utc.capabilities=IFS_FS_HOST_READ_ONLY;utc.write_at=NULL;utc.flush=NULL;
+    OK(fs->mount(&utc,&v,&info));OK(meta->get(v,"/ZONE.TXT",&got));
+    REQUIRE(got.created_ns==set.created_ns+INT64_C(3600000000000) &&
+        got.modified_ns==set.modified_ns+INT64_C(3600000000000));
+    OK(fs->unmount(v));
+    /* A malformed option must be refused before changing the volume. */
+    options[1]=1441;unsigned writes=i->writes;
+    REQUIRE(fs->mount(&h,&v,&info)==IFS_FS_INVALID && i->writes==writes);
+    options[1]=0;h=host(i);
+    OK(vol->format(&h,width,NULL,0));OK(fs->mount(&h,&v,&info));
+    OK(fs->create(v,"/CHOICE.BIN",IFS_FS_ENTRY_FILE));
+    unsigned unit=info.block_bytes;REQUIRE(unit<=CAP/2u);
+    unsigned char payload[CAP];memset(payload,0x41,unit);memset(payload+unit,0x42,unit);
+    OK(fs->write(v,"/CHOICE.BIN",0,payload,unit*2u));OK(fs->unmount(v));
+    g=geometry(i,width);e=root_entry(i,&g,"CHOICE  BIN");REQUIRE(e);
+    unsigned first=le16(e+26),second=fat(i,&g,width,0,first),alternate=find_free(i,&g,width);
+    REQUIRE(second>=2u && second<g.clusters+2u && alternate!=second);
+    memset(i->p+g.data+(size_t)(alternate-2u)*g.unit,0x43,g.unit);
+    /* Two independently consistent but contradictory allocations. */
+    set_raw_fat(i,&g,width,1,first,alternate);
+    set_raw_fat(i,&g,width,1,second,0);
+    set_raw_fat(i,&g,width,1,alternate,width==12u?0xfffu:0xffffu);
+    OK(fs->mount(&h,&v,&info));uint64_t repaired=0;
+    REQUIRE(vol->repair(v,0,&repaired)==IFS_FS_CORRUPT);
+    REQUIRE(fat(i,&g,width,0,first)==second && fat(i,&g,width,1,first)==alternate);
+    OK(fs->unmount(v));
+    options[2]=2;h.options_format_id=width==12u?"fat12":"fat16";
+    h.options_data=options;h.options_bytes=sizeof options;
+    OK(fs->mount(&h,&v,&info));OK(vol->repair(v,0,&repaired));REQUIRE(repaired);
+    REQUIRE(fat(i,&g,width,0,first)==alternate && fat(i,&g,width,0,second)==0);
+    uint64_t errors=99;OK(vol->check(v,0,&errors));REQUIRE(!errors);
+    OK(fs->read(v,"/CHOICE.BIN",0,payload,unit*2u));
+    for(unsigned j=0;j<unit;++j)REQUIRE(payload[j]==0x41 && payload[unit+j]==0x43);
+    OK(fs->unmount(v));
+    puts("CANONICAL V2 CIVIL TIME AND EXPLICIT MIRROR SELECTION PASS");
+}
 static void maintenance_suite(Image *i,unsigned width,const IfsFsModuleApiV2 *api)
 {
     const IfsFsMetadataOpsV2 *meta=(const void*)ifs_fs_group_v2(api,IFS_FS_GROUP_METADATA);
@@ -597,7 +653,7 @@ int main(int argc,char **argv)
     Image i={.bytes=width==12u?1440u*1024u:16u*1024u*1024u,.sector=512};
     i.p=calloc(1,i.bytes);REQUIRE(i.p);
     int rc=0;
-    if(argc==3){model_suite(&i,width);maintenance_suite(&i,width,api);boot_state_suite(&i,width);boundary_suite(width);dos1_suite(width);}
+    if(argc==3){model_suite(&i,width);maintenance_suite(&i,width,api);boot_state_suite(&i,width);boundary_suite(width);options_suite(&i,width,api);dos1_suite(width);}
     else if(!strcmp(argv[3],"namespace-audit"))rc=namespace_audit(&i,width,argv[4]);
     else {REQUIRE(!strcmp(argv[3],"native") || !strcmp(argv[3],"foreign"));exchange(&i,width,argv[3],argv[4]);}
     free(i.p);REQUIRE(!dlclose(lib));return rc;
