@@ -175,7 +175,7 @@ static int fr_plan(void *context,const char *path,uint32_t policy,void **out)
     if(!common_session_valid(context) || !path)return IFS_FS_INVALID;
     if(path[0]!='/' || path[1] || (policy!=0u && policy!=10u))
         return IFS_FS_UNSUPPORTED;
-    if(common_session.reloc_plan || fat_reloc_generation==UINTPTR_MAX)return IFS_FS_BUSY;
+    if(handle_count || common_session.reloc_plan || fat_reloc_generation==UINTPTR_MAX)return IFS_FS_BUSY;
     const IfsFsHostRuntimeV2 *h=&common_session.host;
     IfsClassicFatVolume g;
     int rc=fr_geometry(h,&g);if(rc!=IFS_FS_OK)return rc;
@@ -646,7 +646,7 @@ static int fr_recover(void *context,uint32_t flags,uint64_t *repaired)
     *repaired=0u;
     if(!common_session_valid(context) || flags)return IFS_FS_INVALID;
     if(common_session.host.capabilities&IFS_FS_HOST_READ_ONLY)return IFS_FS_ACCESS;
-    if(common_session.reloc_plan)return IFS_FS_BUSY;
+    if(handle_count || common_session.reloc_plan)return IFS_FS_BUSY;
     IfsClassicFatVolume g;
     int rc=fr_geometry(&common_session.host,&g);if(rc!=IFS_FS_OK)return rc;
     if(!common_session.journal_present)return fr_recover_foreign(context,&g,repaired);

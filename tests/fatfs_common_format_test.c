@@ -331,6 +331,55 @@ static int listing_regression(const IfsFsModuleApiV2 *api,IfsFsHostRuntimeV2 *io
     return 0;
 }
 
+/* Native file/cursor handles must retain the mount generation, honour
+ * sharing locks, support partial EOF reads, and prevent raw relocation
+ * or namespace mutation until every caller releases its handle. */
+static int handles_regression(const IfsFsModuleApiV2 *api,IfsFsHostRuntimeV2 *io)
+{
+    const IfsFsCoreOpsV2 *fs=(const void*)ifs_fs_group_v2(api,IFS_FS_GROUP_CORE);
+    const IfsFsVolumeOpsV2 *vol=(const void*)ifs_fs_group_v2(api,IFS_FS_GROUP_VOLUME);
+    const IfsFsHandlesV2 *ops=(const void*)ifs_fs_group_v2(api,IFS_FS_GROUP_HANDLES);
+    const IfsFsDefragOpsV2 *defrag=(const void*)ifs_fs_group_v2(api,IFS_FS_GROUP_DEFRAG);
+    IfsFsVolumeInfoV2 info={.structure_bytes=sizeof info};
+    void *v=NULL,*w=NULL,*reader=NULL,*other=NULL,*dir=NULL,*plan=NULL;
+    uint32_t n=0;char data[8],name[32],tiny[1];
+    IfsFsEntryV2 entry={.structure_bytes=sizeof entry,.name=name,.name_capacity=sizeof name};
+    if(!ops || vol->format(io,12u,NULL,0u)!=IFS_FS_OK || fs->mount(io,&v,&info)!=IFS_FS_OK ||
+       ops->open(v,"/HANDLE.TXT",IFS_FS_OPEN_READ|IFS_FS_OPEN_WRITE|IFS_FS_OPEN_CREATE|IFS_FS_OPEN_EXCLUSIVE,&w)!=IFS_FS_OK ||
+       ops->pwrite(v,w,0u,"abcdef",6u,&n)!=IFS_FS_OK || n!=6u ||
+       ops->pread(v,w,4u,data,sizeof data,&n)!=IFS_FS_OK || n!=2u || memcmp(data,"ef",2u) ||
+       ops->open(v,"/HANDLE.TXT",IFS_FS_OPEN_READ,&other)!=IFS_FS_BUSY || other ||
+       fs->remove(v,"/HANDLE.TXT")!=IFS_FS_BUSY ||
+       defrag->plan(v,"/",0u,&plan)!=IFS_FS_BUSY || plan ||
+       fs->unmount(v)!=IFS_FS_BUSY ||
+       ops->resize(v,w,8u)!=IFS_FS_OK ||
+       ops->pread(v,w,6u,data,sizeof data,&n)!=IFS_FS_OK || n!=2u || data[0] || data[1] ||
+       ops->sync(v,w,IFS_FS_SYNC_DATA_ONLY)!=IFS_FS_OK ||
+       ops->close(v,w)!=IFS_FS_OK || ops->close(v,w)!=IFS_FS_INVALID)return 1;
+    if(ops->open(v,"/HANDLE.TXT",IFS_FS_OPEN_READ,&reader)!=IFS_FS_OK ||
+       ops->open(v,"/HANDLE.TXT",IFS_FS_OPEN_READ,&other)!=IFS_FS_OK ||
+       ops->pread(v,reader,0u,data,sizeof data,&n)!=IFS_FS_OK || n!=8u ||
+       memcmp(data,"abcdef",6u) || data[6] || data[7] ||
+       ops->pread(v,reader,8u,data,sizeof data,&n)!=IFS_FS_OK || n ||
+       ops->pwrite(v,reader,0u,"x",1u,&n)!=IFS_FS_ACCESS ||
+       ops->close(v,reader)!=IFS_FS_OK || ops->close(v,other)!=IFS_FS_OK)return 1;
+    if(ops->open_dir(v,"/",&dir)!=IFS_FS_OK)return 1;
+    entry.name=tiny;entry.name_capacity=sizeof tiny;
+    if(ops->next_dir(v,dir,&entry)!=IFS_FS_NO_SPACE)return 1;
+    entry.name=name;entry.name_capacity=sizeof name;
+    if(ops->next_dir(v,dir,&entry)!=IFS_FS_OK || strcmp(name,"HANDLE.TXT") ||
+       ops->next_dir(v,dir,&entry)!=IFS_FS_END ||
+       ops->close_dir(v,dir)!=IFS_FS_OK || fs->unmount(v)!=IFS_FS_OK)return 1;
+    IfsFsHostRuntimeV2 ro=*io;ro.capabilities=IFS_FS_HOST_READ_ONLY;ro.write_at=NULL;ro.flush=NULL;
+    if(fs->mount(&ro,&v,&info)!=IFS_FS_OK ||
+       ops->open(v,"/HANDLE.TXT",IFS_FS_OPEN_WRITE,&w)!=IFS_FS_ACCESS ||
+       ops->pread(v,reader,0u,data,1u,&n)!=IFS_FS_INVALID ||
+       ops->open(v,"/HANDLE.TXT",IFS_FS_OPEN_READ,&reader)!=IFS_FS_OK ||
+       ops->pread(v,reader,1u,data,3u,&n)!=IFS_FS_OK || n!=3u || memcmp(data,"bcd",3u) ||
+       ops->close(v,reader)!=IFS_FS_OK || fs->unmount(v)!=IFS_FS_OK)return 1;
+    return 0;
+}
+
 int main(int argc,char **argv)
 {
     const int floppy_only=argc==5 && strcmp(argv[4],"--floppy-only")==0;
@@ -730,6 +779,7 @@ int main(int argc,char **argv)
        fs->unmount(session)!=IFS_FS_OK || flush(&disk)!=0)
         return fail("enumerate/delete/final integrity");
 
+    if(handles_regression(api,&io)!=0)return fail("native persistent Common V2 handles");
     if(listing_regression(api,&io,&disk)!=0)return fail("native sequential directory cursor");
     if(codepage_regression(api,&io,&disk)!=0)return fail("foreign OEM codepage compatibility");
     if(relocation_regression(api,&io,&disk)!=0)return fail("durable native relocation qualification");
