@@ -4,6 +4,7 @@
  */
 #define _POSIX_C_SOURCE 200809L
 #include <infiltratr/filesystem_module_v2.h>
+#include <infiltratr/filesystem_deleted_v2.h>
 #include <assert.h>
 #include <dlfcn.h>
 #include <pthread.h>
@@ -23,6 +24,10 @@ static unsigned width;
 static const IfsFsCoreOpsV2 *core;
 static const IfsFsVolumeOpsV2 *vol;
 static const IfsFsAllocationOpsV2 *allocation;
+static const IfsFsHandlesV2 *handles;
+static const IfsFsMetadataOpsV2 *meta;
+static const IfsFsDefragOpsV2 *defrag;
+static const IfsFsDeletedRecoveryOpsV2 *deleted;
 static void *allocate(void *ctx,size_t n){
     Disk *d=ctx;Mem *p=malloc(sizeof *p+n);if(!p)return NULL;
     p->n=n;d->live+=n;d->allocs++;if(d->live>d->peak)d->peak=d->live;return p+1;
@@ -188,17 +193,71 @@ static void exchange(const char *mode,const char *image,const char *data){
     OK(core->create(v,"/Native long name.bin",IFS_FS_ENTRY_FILE));OK(core->write(v,"/Native long name.bin",0,b,(uint32_t)n));
     payload(v,"/Native long name.bin",b,(unsigned)n);clean(v);unmount(&d,v);save(image,d.bytes,d.size);free(d.bytes);free(b);
 }
+
+static int discard_disk(void *ctx,uint64_t at,uint64_t n){
+    Disk *d=ctx;assert(at%d->sector==0&&n%d->sector==0&&at<=d->size&&n<=d->size-at);
+    memset(d->bytes+at,0,(size_t)n);return 0;
+}
+static void operations(void){
+    Disk d=disk(512,0);IfsFsHostRuntimeV2 h=host(&d,0);h.capabilities|=IFS_FS_HOST_DISCARD;h.discard=discard_disk;
+    OK(vol->format(&h,width,"NATIVE",0));void *v=mount(&h);
+    Layout g=geometry(&d);unsigned n=3*g.unit;uint8_t *a=malloc(n),*b=malloc(g.unit);assert(a&&b);
+    pattern(a,n,1793);pattern(b,g.unit,385);
+    OK(core->create(v,"/Target long file.bin",IFS_FS_ENTRY_FILE));
+    OK(core->write(v,"/Target long file.bin",0,a,g.unit));
+    OK(core->create(v,"/BARRIER.BIN",IFS_FS_ENTRY_FILE));OK(core->write(v,"/BARRIER.BIN",0,b,g.unit));
+    OK(core->write(v,"/Target long file.bin",g.unit,a+g.unit,n-g.unit));
+    void *plan=NULL;OK(defrag->plan(v,"/",0,&plan));assert(plan);
+    uint64_t moved=0;OK(defrag->execute(v,plan,&moved));OK(defrag->verify(v,plan));defrag->release_plan(v,plan);
+    payload(v,"/Target long file.bin",a,n);payload(v,"/BARRIER.BIN",b,g.unit);
+    void *file=NULL;uint32_t done=0;OK(handles->open(v,"/Target long file.bin",IFS_FS_OPEN_READ|IFS_FS_OPEN_WRITE,&file));
+    uint8_t proof[31];OK(handles->pread(v,file,17,proof,sizeof proof,&done));assert(done==sizeof proof&&!memcmp(proof,a+17,sizeof proof));
+    memset(proof,0x49,sizeof proof);OK(handles->pwrite(v,file,29,proof,sizeof proof,&done));assert(done==sizeof proof);
+    memcpy(a+29,proof,sizeof proof);OK(handles->sync(v,file,0));OK(handles->close(v,file));
+    OK(core->rename(v,"/Target long file.bin","/Renamed native file.bin"));
+    payload(v,"/Renamed native file.bin",a,n);
+    IfsFsMetadataV2 m={.structure_bytes=sizeof m,.mask=IFS_FS_METADATA_MODIFIED,.modified_ns=INT64_C(1704067200000000000)};
+    OK(meta->set(v,"/Renamed native file.bin",&m));m=(IfsFsMetadataV2){.structure_bytes=sizeof m};
+    OK(meta->get(v,"/Renamed native file.bin",&m));assert(m.modified_ns==INT64_C(1704067200000000000));
+    OK(core->create(v,"/ERASE.BIN",IFS_FS_ENTRY_FILE));OK(core->write(v,"/ERASE.BIN",0,b,37));OK(core->remove(v,"/ERASE.BIN"));
+    IfsFsDeletedEntryV2 e={.structure_bytes=sizeof e};OK(deleted->next(v,"/",0,&e));
+    /* A previous VFAT rename can leave a deleted alias. Find the
+     * uniquely sized deleted payload rather than assuming entry order. */
+    for(unsigned i=1;e.size_bytes!=37&&i<64;i++){e=(IfsFsDeletedEntryV2){.structure_bytes=sizeof e};OK(deleted->next(v,"/",i,&e));}
+    assert(e.size_bytes==37);uint64_t restored=0;
+    OK(deleted->restore(v,"/",e.cookie,e.fingerprint,"RESCUE.BIN",IFS_FS_DELETED_ASSUME_CONTIGUOUS,&restored));
+    assert(restored==37);payload(v,"/RESCUE.BIN",b,37);
+    IfsFsVolumeInfoV2 info={.structure_bytes=sizeof info};OK(vol->query(v,&info));
+    uint64_t before=info.free_bytes;
+    assert(core->truncate(v,"/RESCUE.BIN",before+2*g.unit)!=IFS_FS_OK);
+    payload(v,"/RESCUE.BIN",b,37);OK(vol->query(v,&info));assert(info.free_bytes==before);
+    clean(v);unmount(&d,v);v=mount(&h);payload(v,"/Renamed native file.bin",a,n);payload(v,"/RESCUE.BIN",b,37);clean(v);
+    check_allocation(&d,v);unmount(&d,v);free(a);free(b);free(d.bytes);
+    puts("PASS: fragmented file relocation, handle I/O, metadata, rename, undelete, exhaustion and remount");
+}
+static void repair_image(const char *mode,const char *path){
+    size_t bytes;uint8_t *data=load(path,&bytes);Disk d=disk(512,bytes);memcpy(d.bytes,data,bytes);free(data);
+    IfsFsHostRuntimeV2 h=host(&d,0);void *v=mount(&h);uint64_t errors=0,repairs=0;
+    unsigned before=d.writes;OK(vol->check(v,0,&errors));assert(d.writes==before);
+    int damaged=!strcmp(mode,"repair");assert(damaged?errors>0:errors==0);
+    OK(vol->repair(v,0,&repairs));assert(damaged?repairs>0:repairs==0);
+    clean(v);unmount(&d,v);v=mount(&h);clean(v);unmount(&d,v);save(path,d.bytes,d.size);free(d.bytes);
+}
+
 int main(int argc,char **argv){
-    assert(argc==4||argc==6);setvbuf(stdout,NULL,_IONBF,0);width=(unsigned)strtoul(argv[2],NULL,10);assert(width==12||width==16);
+    assert(argc==4||argc==6||argc==5);setvbuf(stdout,NULL,_IONBF,0);width=(unsigned)strtoul(argv[2],NULL,10);assert(width==12||width==16);
     void *lib=dlopen(argv[1],RTLD_NOW|RTLD_LOCAL);if(!lib){fprintf(stderr,"%s\n",dlerror());return 1;}
     IfsFsModuleApiEntryV2 get=(IfsFsModuleApiEntryV2)dlsym(lib,IFS_FS_COMMON_EXPORT_V2);assert(get);
     const IfsFsModuleApiV2 *a=get();assert(ifs_fs_api_v2_valid(a,width==12?"fat12":"fat16"));
     core=(const void*)ifs_fs_group_v2(a,IFS_FS_GROUP_CORE);vol=(const void*)ifs_fs_group_v2(a,IFS_FS_GROUP_VOLUME);
     allocation=(const void*)ifs_fs_group_v2(a,IFS_FS_GROUP_ALLOCATION);assert(core&&vol&&allocation);
-    if(argc==6)exchange(argv[3],argv[4],argv[5]);
+    handles=(const void*)ifs_fs_group_v2(a,IFS_FS_GROUP_HANDLES);meta=(const void*)ifs_fs_group_v2(a,IFS_FS_GROUP_METADATA);
+    defrag=(const void*)ifs_fs_group_v2(a,IFS_FS_GROUP_DEFRAG);deleted=(const void*)ifs_fs_group_v2(a,IFS_FS_GROUP_DELETED_RECOVERY);assert(handles&&meta&&defrag&&deleted);
+    if(argc==5)repair_image(argv[3],argv[4]);
+    else if(argc==6)exchange(argv[3],argv[4],argv[5]);
     else if(!strcmp(argv[3],"--metrics"))metrics();
     else if(!strcmp(argv[3],"--check")){
-        metrics();for(unsigned i=0;i<2;i++){Disk d=disk(i?4096:512,0);IfsFsHostRuntimeV2 h=host(&d,0);OK(vol->format(&h,width,"MODEL",0));model(&d,1000,0x82b45u+i);}
+        operations();metrics();for(unsigned i=0;i<2;i++){Disk d=disk(i?4096:512,0);IfsFsHostRuntimeV2 h=host(&d,0);OK(vol->format(&h,width,"MODEL",0));model(&d,1000,0x82b45u+i);}
     }else if(!strcmp(argv[3],"--stress")){
         for(unsigned i=0;i<4;i++){Disk d=disk(i%2?4096:512,0);IfsFsHostRuntimeV2 h=host(&d,0);OK(vol->format(&h,width,"MODEL",0));model(&d,50000,0x62d813u+17*i);}
         puts("PASS: 200000 independent model operations");

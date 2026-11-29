@@ -23,7 +23,7 @@ jobs:
           test "$(nm -D --defined-only build/firmware-FAT12.so | awk '{print $3}')" = infiltrator_filesystem_api_v2
           test -z "$(nm -D --undefined-only build/firmware-FAT12.so)"
       - name: Run independent Common V2 tests on the extracted baseline ELF
-        run: build/fat12-qualification "$PWD/build/firmware-FAT12.so" 12
+        run: build/fat12-qualification "$PWD/build/firmware-FAT12.so" 12 --check
       - name: Exchange media with independent canonical tooling using exact extracted ELF
         run: python3 tests/oracle.py build/firmware-FAT12.so 12 build/fat12-qualification exchange
 

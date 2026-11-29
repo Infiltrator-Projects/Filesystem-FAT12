@@ -123,9 +123,9 @@ def build(profile, module):
 def test(module):
     executable = module.parent / f"fat{WIDTH}-qualification"
     run([os.environ.get("CC", "cc"), "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror",
-         "-I", ROOT / "src/infiltratr-common/include", ROOT / "tests/qualification.c",
-         "-ldl", "-o", executable])
-    run([executable, module, str(WIDTH)])
+         "-I", ROOT / "src/infiltratr-common/include", ROOT / "tests/qualify_fat.c",
+         "-ldl", "-pthread", "-o", executable])
+    run([executable, module, str(WIDTH), "--check"])
 
 
 def main():
@@ -191,7 +191,7 @@ def release_source_files():
              not q.startswith("native/filesystems/fat/defrag/")) or
             q.startswith("native/include/") or
             q.startswith("standalone/") or q.startswith("docs/") or
-            q in ("README.md", "VERSION", "MIGRATION-PROVENANCE.md", "tests/qualification.c")
+            q in ("README.md", "VERSION", "MIGRATION-PROVENANCE.md", "tests/qualify_fat.c")
         )
         if selected and (ROOT / p).is_file() and not (ROOT / p).is_symlink():
             chosen.append(p)
