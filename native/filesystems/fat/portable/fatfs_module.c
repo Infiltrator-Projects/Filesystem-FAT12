@@ -1496,6 +1496,7 @@ static int v2_set_label(void *mounted,const char *label)
 
 __attribute__((used,section(".ifsmeta")))
 static const char common_v2_identity[]="IFS-MODULE:fat12:common2";
+static int guarded_fr_resize(void *context,uint64_t bytes,uint32_t flags);
 static int guarded_fr_trim(void *context,uint64_t at,uint64_t length);
 static int guarded_fr_scrub(void *context,uint32_t flags,uint64_t *errors);
 static int guarded_fr_retire(const IfsFsMediaTargetV2 *target,uint64_t at,uint64_t length);
@@ -1506,13 +1507,13 @@ static const IfsFsDeletedRecoveryOpsV2 common_v2_volume={
     .volume={.header={IFS_FS_GROUP_ABI_V2,sizeof(IfsFsDeletedRecoveryOpsV2),
              IFS_FS_GROUP_VOLUME,0u,
              IFS_FS_VOLUME_QUERY|IFS_FS_VOLUME_LABEL_GET|IFS_FS_VOLUME_LABEL_SET|IFS_FS_VOLUME_SYNC|IFS_FS_VOLUME_CHECK|
-             IFS_FS_VOLUME_REPAIR|IFS_FS_VOLUME_SCRUB|IFS_FS_VOLUME_TRIM|IFS_FS_VOLUME_FORMAT},
+             IFS_FS_VOLUME_REPAIR|IFS_FS_VOLUME_SCRUB|IFS_FS_VOLUME_TRIM|IFS_FS_VOLUME_RESIZE|IFS_FS_VOLUME_FORMAT},
     .label=guarded_v2_label,.set_label=v2_set_label,
     .query=guarded_v2_query_volume,
     .sync=guarded_common_v2_sync,
     .check=guarded_common_v2_check,
     .repair=guarded_common_v2_repair,
-    .scrub=guarded_fr_scrub,.trim=guarded_fr_trim,
+    .scrub=guarded_fr_scrub,.trim=guarded_fr_trim,.resize=guarded_fr_resize,
     .format=guarded_common_format},
     .media_abi=IFS_FS_GROUP_ABI_V2,.media_capabilities=IFS_FS_MEDIA_RETIRE,
     .retire=guarded_fr_retire},
@@ -1808,6 +1809,7 @@ static const IfsFsAllocationOpsV2 common_allocation={
 
 #include "fat12_relocation.h"
 #include "fat12_repair.h"
+#include "fat_resize.h"
 #include "fat_deleted.h"
 static const IfsFsDefragOpsV2 common_v2_defrag={
     .header={IFS_FS_GROUP_ABI_V2,sizeof(IfsFsDefragOpsV2),
