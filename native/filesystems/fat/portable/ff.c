@@ -1260,6 +1260,46 @@ static DWORD get_fat (		/* 0xFFFFFFFF:Disk error, 1:Internal error, 2..0x7FFFFFF
 
 
 
+
+/* Validate a complete FAT12/16 chain before exposing or mutating it.
+ * Brent's power-of-two checkpoint requires constant memory and detects
+ * a repeated cluster without confusing a bad/reserved marker with EOC.
+ * Restore the caller's metadata window before using its directory entry. */
+static FRESULT ifs_chain_valid(FFOBJID *obj,DWORD start,DWORD minimum)
+{
+    FATFS *fs=obj->fs;
+    DWORD eoc=fs->fs_type==FS_FAT12?0xff8u:0xfff8u;
+    DWORD checkpoint=start,power=1u,span=0u,count=0u,cur=start;
+    if(!start)return minimum?FR_INT_ERR:FR_OK;
+    for(;;){
+        if(cur<2u || cur>=fs->n_fatent || ++count>fs->n_fatent-2u)return FR_INT_ERR;
+        DWORD next=get_fat(obj,cur);
+        if(next==0xffffffffu)return FR_DISK_ERR;
+        if(next>=eoc)return count>=minimum?FR_OK:FR_INT_ERR;
+        if(next<2u || next>=fs->n_fatent)return FR_INT_ERR;
+        if(++span && next==checkpoint)return FR_INT_ERR;
+        if(span==power){checkpoint=next;power*=2u;span=0u;}
+        cur=next;
+    }
+}
+/* Aggregate existing, physically adjacent clusters without speculative
+ * allocation. Bound each transfer to 64 KiB (or the current cluster
+ * portion), and never cross the logical file's allocated extent. */
+static UINT ifs_contiguous_sectors(FIL *fp,UINT wanted,UINT initial, DWORD *last)
+{
+    FATFS *fs=fp->obj.fs;
+    UINT cap=65536u/SS(fs),total=initial;
+    DWORD cur=fp->clust;
+    if(wanted>cap)wanted=cap;
+    while(total<wanted){
+        DWORD next=get_fat(&fp->obj,cur);
+        if(next!=cur+1u || next>=fs->n_fatent)break;
+        UINT take=wanted-total;if(take>fs->csize)take=fs->csize;
+        total+=take;cur=next;
+    }
+    *last=cur;return total;
+}
+
 /* Common V2 extent map traverses the native FAT chain used by f_read(). */
 DWORD ifs_fatfs_native_next_cluster (FIL* file, DWORD cluster)
 {
@@ -1755,6 +1795,8 @@ static FRESULT dir_sdi (	/* FR_OK(0):succeeded, !=0:error */
 		dp->sect = fs->dirbase;
 
 	} else {			/* Dynamic table (sub-directory or root-directory on the FAT32/exFAT volume) */
+		FRESULT checked=ifs_chain_valid(&dp->obj,clst,1);
+		if(checked!=FR_OK)return checked;
 		csz = (DWORD)fs->csize * SS(fs);	/* Bytes per cluster */
 		while (ofs >= csz) {				/* Follow cluster chain */
 			clst = get_fat(&dp->obj, clst);				/* Get next cluster */
@@ -3864,6 +3906,12 @@ FRESULT f_open (
 		dj.obj.fs = fs;
 		INIT_NAMEBUFF(fs);
 		res = follow_path(&dj, path);	/* Follow the file path */
+		if (res == FR_OK && !(dj.fn[NSFLAG] & NS_NONAME) && !(dj.obj.attr & AM_DIR)) {
+			DWORD unit=(DWORD)fs->csize*SS(fs),size=ld_32(dj.dir+DIR_FileSize);
+			DWORD first=ld_clust(fs,dj.dir);LBA_t saved=fs->winsect;
+			res=ifs_chain_valid(&dj.obj,first,size/unit+(size%unit!=0u));
+			if(res==FR_OK)res=move_window(fs,saved);
+		}
 #if !FF_FS_READONLY	/* Read/Write configuration */
 		if (res == FR_OK) {
 			if (dj.fn[NSFLAG] & NS_NONAME) {	/* Origin directory itself? */
@@ -4088,10 +4136,12 @@ FRESULT f_read (
 			sect += csect;
 			cc = btr / SS(fs);					/* When remaining bytes >= sector size, */
 			if (cc > 0) {						/* Read maximum contiguous sectors directly */
-				if (csect + cc > fs->csize) {	/* Clip at cluster boundary */
-					cc = fs->csize - csect;
-				}
+				DWORD last=fp->clust;
+				if(csect+cc>fs->csize)
+					cc=ifs_contiguous_sectors(fp,cc,fs->csize-csect,&last);
+
 				if (disk_read(fs->pdrv, rbuff, sect, cc) != RES_OK) ABORT(fs, FR_DISK_ERR);
+				fp->clust=last;
 #if !FF_FS_READONLY && FF_FS_MINIMIZE <= 2		/* Replace one of the read sectors with cached data if it contains a dirty sector */
 #if FF_FS_TINY
 				if (fs->wflag && fs->winsect >= sect && fs->winsect - sect < cc) {	/* Explicit range check, not relying on unsigned wrap [CVE-2026-6685] */
@@ -4203,10 +4253,16 @@ FRESULT f_write (
 			sect += csect;
 			cc = btw / SS(fs);				/* When remaining bytes >= sector size, */
 			if (cc > 0) {					/* Write maximum contiguous sectors directly */
-				if (csect + cc > fs->csize) {	/* Clip at cluster boundary */
-					cc = fs->csize - csect;
+				DWORD last=fp->clust;
+				if(csect+cc>fs->csize){
+					UINT initial=fs->csize-csect;
+					UINT existing=fp->fptr<fp->obj.objsize?(UINT)((fp->obj.objsize-fp->fptr)/SS(fs)):0;
+					if(existing>cc)existing=cc;
+					cc=existing>initial?ifs_contiguous_sectors(fp,existing,initial,&last):initial;
 				}
+
 				if (disk_write(fs->pdrv, wbuff, sect, cc) != RES_OK) ABORT(fs, FR_DISK_ERR);
+				fp->clust=last;
 #if FF_FS_MINIMIZE <= 2
 #if FF_FS_TINY
 				if (fs->winsect >= sect && fs->winsect - sect < cc) {	/* Refill sector cache if invalidated by the direct write; explicit range check [CVE-2026-6685] */
@@ -5283,6 +5339,11 @@ FRESULT f_unlink (
 					}
 				}
 			}
+		}
+		if(res==FR_OK && dclst){
+			LBA_t saved=fs->winsect;
+			res=ifs_chain_valid(&dj.obj,dclst,0);
+			if(res==FR_OK)res=move_window(fs,saved);
 		}
 		if (res == FR_OK) {		/* It is ready to remove the object */
 			res = dir_remove(&dj);				/* Remove the directory entry */

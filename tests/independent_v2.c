@@ -15,11 +15,12 @@
 
 #define REQUIRE(x) do { if(!(x)){fprintf(stderr,"FAT independent line %d: %s\n",__LINE__,#x);exit(1);} } while(0)
 #define OK(x) REQUIRE((x)==IFS_FS_OK)
-typedef struct {unsigned char *p;size_t bytes;uint32_t sector;unsigned writes,discards;int fail;uint64_t discard_at,discard_len;} Image;
+typedef struct {unsigned char *p;size_t bytes;uint32_t sector;unsigned writes,discards,reads,data_reads;size_t data_start;int fail;uint64_t discard_at,discard_len;} Image;
 static int rd(void *ctx,uint64_t at,void *dst,uint32_t n)
 {
     Image *i=ctx;
     if(i->fail || at>i->bytes || n>i->bytes-at || at%i->sector || n%i->sector)return -1;
+    ++i->reads;if(i->data_start && at>=i->data_start)++i->data_reads;
     memcpy(dst,i->p+(size_t)at,n);return 0;
 }
 static int wr(void *ctx,uint64_t at,const void *src,uint32_t n)
@@ -794,6 +795,60 @@ static void orphan_graph_suite(Image *i,unsigned width,const char *filename)
     puts("INDEPENDENT CYCLIC AND CROSS-LINKED ORPHAN GRAPH RECOVERY PASS");
 }
 
+
+/* A file with a circular chain is not readable as repeated payload, nor
+ * may ordinary truncate/delete silently free the damaged chain. */
+static void cycle_suite(Image *i,unsigned width)
+{
+    IfsFsHostRuntimeV2 h=host(i);void *v=NULL,*f=NULL;
+    IfsFsVolumeInfoV2 info={.structure_bytes=sizeof info};
+    OK(vol->format(&h,width,NULL,0));OK(fs->mount(&h,&v,&info));
+    OK(fs->create(v,"/CYCLE.BIN",IFS_FS_ENTRY_FILE));
+    unsigned size=info.block_bytes*3u;unsigned char *buf=malloc(size);REQUIRE(buf);
+    memset(buf,0x6b,size);OK(fs->write(v,"/CYCLE.BIN",0,buf,size));OK(fs->unmount(v));
+    Geometry g=geometry(i,width);unsigned char *e=root_entry(i,&g,"CYCLE   BIN");REQUIRE(e);
+    unsigned first=le16(e+26),second=fat(i,&g,width,0,first),third=fat(i,&g,width,0,second);
+    REQUIRE(second>=2 && third>=2 && third<g.clusters+2);
+    for(unsigned k=0;k<g.copies;++k)set_raw_fat(i,&g,width,k,third,first);
+    OK(fs->mount(&h,&v,&info));unsigned writes=i->writes;
+    REQUIRE(fs->read(v,"/CYCLE.BIN",0,buf,size)==IFS_FS_CORRUPT);
+    REQUIRE(handles->open(v,"/CYCLE.BIN",IFS_FS_OPEN_READ,&f)==IFS_FS_CORRUPT && !f);
+    REQUIRE(fs->truncate(v,"/CYCLE.BIN",0)==IFS_FS_CORRUPT);
+    REQUIRE(fs->remove(v,"/CYCLE.BIN")==IFS_FS_CORRUPT);
+    REQUIRE(i->writes==writes);
+    uint64_t errors=0;OK(vol->check(v,0,&errors));REQUIRE(errors>0);
+    OK(fs->unmount(v));free(buf);
+    puts("INDEPENDENT ORDINARY FILE CHAIN CYCLE REJECTION PASS");
+}
+/* Measure host transactions, not elapsed wall time. A sequential read
+ * across eight clusters must issue fewer than eight payload transfers.
+ * Then verify a second allocation-map page avoids another full check. */
+static void io_efficiency_suite(Image *i,unsigned width)
+{
+    IfsFsHostRuntimeV2 h=host(i);void *v=NULL;
+    IfsFsVolumeInfoV2 info={.structure_bytes=sizeof info};
+    OK(vol->format(&h,width,NULL,0));OK(fs->mount(&h,&v,&info));
+    OK(fs->create(v,"/BULK.BIN",IFS_FS_ENTRY_FILE));
+    unsigned size=info.block_bytes*8u;REQUIRE(size<=65536u);
+    unsigned char *buf=malloc(size),*actual=malloc(size);REQUIRE(buf && actual);
+    for(unsigned j=0;j<size;++j)buf[j]=(unsigned char)(j*19u+7u);
+    OK(fs->write(v,"/BULK.BIN",0,buf,size));
+    Geometry g=geometry(i,width);i->data_start=g.data;i->data_reads=0;
+    OK(fs->read(v,"/BULK.BIN",0,actual,size));REQUIRE(!memcmp(buf,actual,size));
+    REQUIRE(i->data_reads<8u);i->data_start=0;
+    IfsFsAllocationRangeV2 a;uint32_t count=0;
+    OK(allocation->map(v,0,&a,1,&count));REQUIRE(count==1);
+    unsigned first_reads=i->reads;uint64_t next=a.physical_offset+a.length;
+    OK(allocation->map(v,next,&a,1,&count));REQUIRE(count==1);
+    unsigned page_reads=i->reads-first_reads;
+    OK(fs->create(v,"/MORE.BIN",IFS_FS_ENTRY_FILE));OK(fs->write(v,"/MORE.BIN",0,"x",1));
+    unsigned before=i->reads;OK(allocation->map(v,next,&a,1,&count));
+    REQUIRE(i->reads-before>page_reads);
+    check_allocation(i,v,width);
+    OK(fs->unmount(v));free(buf);free(actual);
+    puts("INDEPENDENT CONTIGUOUS TRANSFER AND PAGINATION CACHE PASS");
+}
+
 int main(int argc,char **argv)
 {
     REQUIRE(argc==3 || argc==5);
@@ -809,7 +864,7 @@ int main(int argc,char **argv)
     Image i={.bytes=width==12u?1440u*1024u:16u*1024u*1024u,.sector=512};
     i.p=calloc(1,i.bytes);REQUIRE(i.p);
     int rc=0;
-    if(argc==3){model_suite(&i,width);capacity_suite(&i,width);multi_volume_suite(width,i.bytes);deleted_suite(&i,width,api);maintenance_suite(&i,width,api);boot_state_suite(&i,width);boundary_suite(width);options_suite(&i,width,api);dos1_suite(width);}
+    if(argc==3){model_suite(&i,width);capacity_suite(&i,width);cycle_suite(&i,width);io_efficiency_suite(&i,width);multi_volume_suite(width,i.bytes);deleted_suite(&i,width,api);maintenance_suite(&i,width,api);boot_state_suite(&i,width);boundary_suite(width);options_suite(&i,width,api);dos1_suite(width);}
     else if(!strcmp(argv[3],"orphan-graph"))orphan_graph_suite(&i,width,argv[4]);
     else if(!strcmp(argv[3],"namespace-audit"))rc=namespace_audit(&i,width,argv[4]);
     else {REQUIRE(!strcmp(argv[3],"native") || !strcmp(argv[3],"foreign"));exchange(&i,width,argv[3],argv[4]);}
