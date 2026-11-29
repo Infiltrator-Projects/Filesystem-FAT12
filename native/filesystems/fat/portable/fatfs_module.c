@@ -243,6 +243,17 @@ static int file_read(const char *path,uint32_t offset,void *buffer,uint32_t n)
     if (result!=FR_OK && rc==IFS_FS_OK) rc=fat_status(result);
     return rc;
 }
+/* A contiguous-run hint avoids fragmenting new files when a suitable
+ * free run exists. Mode zero never allocates or exposes old disk data.
+ * Actual growth still goes through the native zero-filling seek/write
+ * path. A lack of a contiguous run is not a failure on fragmented media. */
+static FRESULT prefer_contiguous(FIL *f,FSIZE_t end)
+{
+    uint32_t unit=(uint32_t)volume.csize*device.sector_bytes;
+    if(!unit || f_size(f) || end<=unit)return FR_OK;
+    FRESULT fr=f_expand(f,end,0);
+    return fr==FR_DENIED?FR_OK:fr;
+}
 static int file_write(const char *path,uint32_t offset,const void *buffer,uint32_t n)
 {
     FIL f;
@@ -253,7 +264,8 @@ static int file_write(const char *path,uint32_t offset,const void *buffer,uint32
     if (result!=FR_OK) return fat_status(result);
     /* A full volume can clip a successful seek or short-write. Report
      * exhaustion distinctly and never write at a clipped file offset. */
-    int rc=fat_status(f_lseek(&f,(FSIZE_t)offset));
+    int rc=fat_status(prefer_contiguous(&f,(FSIZE_t)offset+n));
+    if(rc==IFS_FS_OK)rc=fat_status(f_lseek(&f,(FSIZE_t)offset));
     if (rc==IFS_FS_OK && f_tell(&f)!=(FSIZE_t)offset)
         rc=IFS_FS_NO_SPACE;
     if (rc==IFS_FS_OK && n) {
@@ -274,7 +286,8 @@ static int file_truncate(const char *path,uint32_t bytes)
     if (!selected || !path) return IFS_FS_INVALID;
     FRESULT result=f_open(&f,path,FA_WRITE|FA_OPEN_EXISTING);
     if (result!=FR_OK) return fat_status(result);
-    int rc=fat_status(f_lseek(&f,(FSIZE_t)bytes));
+    int rc=fat_status(prefer_contiguous(&f,(FSIZE_t)bytes));
+    if(rc==IFS_FS_OK)rc=fat_status(f_lseek(&f,(FSIZE_t)bytes));
     if (rc==IFS_FS_OK && f_tell(&f)!=(FSIZE_t)bytes) rc=IFS_FS_NO_SPACE;
     if (rc==IFS_FS_OK) rc=fat_status(f_truncate(&f));
     if (rc==IFS_FS_OK) rc=fat_status(f_sync(&f));

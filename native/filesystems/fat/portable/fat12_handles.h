@@ -181,7 +181,8 @@ static int fh_write(void *v,void *token,uint64_t off,const void *buf,uint32_t le
     if(off>UINT32_MAX || len>UINT32_MAX-off)return IFS_FS_UNSUPPORTED;
     if(!len)return IFS_FS_OK;
     FIL *f=&h->native.file;
-    FRESULT fr=f_lseek(f,(FSIZE_t)off);UINT actual=0;
+    FRESULT fr=prefer_contiguous(f,(FSIZE_t)off+len);UINT actual=0;
+    if(fr==FR_OK)fr=f_lseek(f,(FSIZE_t)off);
     if(fr==FR_OK && f_tell(f)!=(FSIZE_t)off){
         fr=f_sync(f);return fr==FR_OK?IFS_FS_NO_SPACE:fat_status(fr);
     }
@@ -198,7 +199,8 @@ static int fh_resize(void *v,void *token,uint64_t size)
     if(!(h->flags&IFS_FS_OPEN_WRITE) || !common_handle_writable())return IFS_FS_ACCESS;
     if(size>UINT32_MAX)return IFS_FS_UNSUPPORTED;
     FIL *f=&h->native.file;
-    FRESULT fr=f_lseek(f,(FSIZE_t)size);
+    FRESULT fr=prefer_contiguous(f,(FSIZE_t)size);
+    if(fr==FR_OK)fr=f_lseek(f,(FSIZE_t)size);
     int clipped=fr==FR_OK && f_tell(f)!=(FSIZE_t)size;
     if(fr==FR_OK && !clipped)fr=f_truncate(f);
     FRESULT synced=f_sync(f);

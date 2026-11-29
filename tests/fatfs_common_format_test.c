@@ -380,6 +380,44 @@ static int handles_regression(const IfsFsModuleApiV2 *api,IfsFsHostRuntimeV2 *io
     return 0;
 }
 
+/* Construct isolated free clusters ahead of a long free run. A newly
+ * created large file should choose the long run instead of consuming
+ * isolated holes. Growth must remain zero-filled even after using a hint. */
+static int contiguous_regression(const IfsFsModuleApiV2 *api,IfsFsHostRuntimeV2 *io)
+{
+    const IfsFsCoreOpsV2 *fs=(const void*)ifs_fs_group_v2(api,IFS_FS_GROUP_CORE);
+    const IfsFsVolumeOpsV2 *vol=(const void*)ifs_fs_group_v2(api,IFS_FS_GROUP_VOLUME);
+    const IfsFsDefragOpsV2 *defrag=(const void*)ifs_fs_group_v2(api,IFS_FS_GROUP_DEFRAG);
+    IfsFsVolumeInfoV2 info={.structure_bytes=sizeof info};
+    void *v=NULL;uint8_t *data=NULL;int rc=1;
+    if(vol->format(io,12u,NULL,0u)!=IFS_FS_OK || fs->mount(io,&v,&info)!=IFS_FS_OK)goto done;
+    const uint32_t unit=info.block_bytes;
+    if(!unit || unit>65536u)goto done;
+    data=malloc((size_t)unit*3u);if(!data)goto done;
+    memset(data,0x65,(size_t)unit*3u);
+    const char *paths[]={"/H0.BIN","/B0.BIN","/H1.BIN","/B1.BIN"};
+    for(unsigned i=0;i<4u;++i){
+        if(fs->create(v,paths[i],IFS_FS_ENTRY_FILE)!=IFS_FS_OK ||
+           fs->write(v,paths[i],0u,data,unit)!=IFS_FS_OK)goto done;
+    }
+    if(fs->remove(v,paths[0])!=IFS_FS_OK || fs->remove(v,paths[2])!=IFS_FS_OK ||
+       fs->unmount(v)!=IFS_FS_OK)goto done;
+    v=NULL;
+    if(fs->mount(io,&v,&info)!=IFS_FS_OK ||
+       fs->create(v,"/LARGE.BIN",IFS_FS_ENTRY_FILE)!=IFS_FS_OK ||
+       fs->truncate(v,"/LARGE.BIN",(uint64_t)unit*3u)!=IFS_FS_OK)goto done;
+    IfsFsExtentV2 ext[8];uint32_t count=0;
+    if(defrag->map(v,"/LARGE.BIN",0u,ext,8u,&count)!=IFS_FS_OK || count!=1u ||
+       ext[0].length!=(uint64_t)unit*3u ||
+       fs->read(v,"/LARGE.BIN",0u,data,unit*3u)!=IFS_FS_OK)goto done;
+    for(uint32_t i=0;i<unit*3u;++i)if(data[i])goto done;
+    rc=0;
+done:
+    free(data);
+    if(v && fs->unmount(v)!=IFS_FS_OK)rc=1;
+    return rc;
+}
+
 int main(int argc,char **argv)
 {
     const int floppy_only=argc==5 && strcmp(argv[4],"--floppy-only")==0;
@@ -779,6 +817,7 @@ int main(int argc,char **argv)
        fs->unmount(session)!=IFS_FS_OK || flush(&disk)!=0)
         return fail("enumerate/delete/final integrity");
 
+    if(contiguous_regression(api,&io)!=0)return fail("native contiguous allocation hint");
     if(handles_regression(api,&io)!=0)return fail("native persistent Common V2 handles");
     if(listing_regression(api,&io,&disk)!=0)return fail("native sequential directory cursor");
     if(codepage_regression(api,&io,&disk)!=0)return fail("foreign OEM codepage compatibility");

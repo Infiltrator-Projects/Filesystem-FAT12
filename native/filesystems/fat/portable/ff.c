@@ -5938,24 +5938,28 @@ FRESULT f_expand (
 	} else
 #endif
 	{
-		scl = clst = stcl; ncl = 0;
-		for (;;) {	/* Find a contiguous cluster block */
-			n = get_fat(&fp->obj, clst);
-			if (++clst >= fs->n_fatent) clst = 2;
-			if (n == 1) {
-				res = FR_INT_ERR; break;
+		/* A run must not wrap across the end of the allocation domain.
+		 * Try the allocation hint first, then the complete linear domain.
+		 * Reserved marker-valued cluster numbers cannot be chain links. */
+		DWORD limit=fs->n_fatent;
+		DWORD ceiling=fs->fs_type==FS_FAT12?0xff0u:
+			(fs->fs_type==FS_FAT16?0xfff0u:0x0ffffff0u);
+		if(limit>ceiling)limit=ceiling;
+		if(limit<=2u || tcl>limit-2u)LEAVE_FF(fs,FR_DENIED);
+		if(stcl<2u || stcl>=limit)stcl=2u;
+		res=FR_DENIED;
+		for(UINT pass=0;pass<2u;++pass){
+			DWORD begin=pass?2u:stcl;
+			if(pass && stcl==2u)break;
+			ncl=0u;scl=begin;
+			for(clst=begin;clst<limit;++clst){
+				n=get_fat(&fp->obj,clst);
+				if(n==1u)LEAVE_FF(fs,FR_INT_ERR);
+				if(n==0xffffffffu)LEAVE_FF(fs,FR_DISK_ERR);
+				if(n){ncl=0u;scl=clst+1u;continue;}
+				if(++ncl==tcl){res=FR_OK;break;}
 			}
-			if (n == 0xFFFFFFFF) {
-				res = FR_DISK_ERR; break;
-			}
-			if (n == 0) {	/* Is it a free cluster? */
-				if (++ncl == tcl) break;	/* Break if a contiguous cluster block is found */
-			} else {
-				scl = clst; ncl = 0;		/* Not a free cluster */
-			}
-			if (clst == stcl) {		/* No contiguous cluster? */
-				res = FR_DENIED; break;
-			}
+			if(res==FR_OK)break;
 		}
 		if (res == FR_OK) {	/* A contiguous free area is found */
 			if (opt) {		/* Allocate it now */
