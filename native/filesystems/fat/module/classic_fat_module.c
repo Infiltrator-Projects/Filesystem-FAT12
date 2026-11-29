@@ -339,7 +339,9 @@ int ifs_classic_fat_repair_mirrors(
        !volume->sectors_per_fat || !volume->bytes_per_sector)
         return -1;
     *repaired=0u;
-    if(volume->fat_copies<2u) return 2;
+    /* A single FAT is a legitimate native layout. Validate its allocation
+     * authority just as for redundant copies; a clean table needs no copy. */
+    if(!volume->fat_copies) return -1;
     if(selected_copy>volume->fat_copies)return 1;
     fat_bytes=(uint64_t)volume->sectors_per_fat*volume->bytes_per_sector;
     /* The FAT12 allocation domain is at most 4,084 data clusters.

@@ -548,10 +548,11 @@ static int preview_matches_format(void)
     return clusters>4085u && clusters<65525u;
 #endif
 }
-static int format_volume(const IfsFatfsIo *io,uint32_t cluster_bytes,const char *label)
+static int format_volume(const IfsFatfsIo *io,uint32_t cluster_bytes,const char *label,
+                         uint32_t roots,uint32_t copies)
 {
     uint8_t work[4096];
-    MKFS_PARM options={FM_FAT|FM_SFD,2u,1u,512u,0u};
+    MKFS_PARM options={FM_FAT|FM_SFD,(BYTE)(copies?copies:2u),1u,(UINT)(roots?roots:512u),0u};
     int good=0;
     if (bound || selected || !io) return -1;
     device=*io;
@@ -573,7 +574,9 @@ static int format_volume(const IfsFatfsIo *io,uint32_t cluster_bytes,const char 
         preview_boot_seen=0;
         format_preview=1;
         if (f_mkfs("0:",&options,work,sizeof work)==FR_OK &&
-            preview_matches_format()) {
+            preview_matches_format() && (!roots || boot16(17u)==roots) &&
+            (!copies || preview_boot[16u]==copies) &&
+            (!cluster_bytes || (uint64_t)preview_boot[13u]*device.sector_bytes==cluster_bytes)) {
             preview_ok=1;
             break;
         }
@@ -756,21 +759,32 @@ static uint32_t common_timestamp(void *context)
 /* FAT does not store its OEM codepage. Select it from the optional
  * Common V2 host suffix, with CP437 as the documented legacy default.
  * No selection survives into a subsequent unrelated mount. */
-static int common_select_codepage(const IfsFsHostRuntimeV2 *host)
+static int common_select_codepage(const IfsFsHostRuntimeV2 *host,uint32_t *format_geometry)
 {
     /* Canonical Common V2 provider options: four native-endian 32-bit
      * words (version 1, signed UTC offset minutes, 1-based repair FAT
      * copy or 0 for automatic, reserved zero). Copy the values; never
      * keep a borrowed options pointer as mutable provider state. */
-    const void *data=NULL;uint32_t bytes=0,options[4]={0};
+    const void *data=NULL;uint32_t bytes=0,options[7]={0};
     int rc=ifs_fs_host_options_v2(host,FS_ID,&data,&bytes);
     int32_t offset=0;uint32_t copy=0;
     if(rc==IFS_FS_OK){
-        if(bytes!=sizeof options)return IFS_FS_INVALID;
-        memcpy(options,data,sizeof options);
+        if(bytes!=16u && (!format_geometry || bytes!=sizeof options))return IFS_FS_INVALID;
+        memcpy(options,data,bytes);
         memcpy(&offset,&options[1],sizeof offset);copy=options[2];
-        if(options[0]!=1u || options[3] || offset< -1440 || offset>1440 || copy>4u)
+        if(options[0]!=(bytes==16u?1u:2u) || options[3] || offset< -1440 || offset>1440 || copy>4u)
             return IFS_FS_INVALID;
+        if(bytes==sizeof options){
+            /* Format-only configuration is validated against actual BPB
+             * geometry before the first destructive write. Zero selects
+             * the native default rather than silently rewriting a choice. */
+            uint32_t unit=options[4],roots=options[5],copies=options[6];
+            uint32_t sector=host->logical_sector_bytes;
+            if((unit && (unit<sector || unit>(uint64_t)sector*128u || (unit&(unit-1u)))) ||
+               (roots && (roots>32768u || roots%(sector/32u))) || copies>4u)
+                return IFS_FS_INVALID;
+            format_geometry[0]=unit;format_geometry[1]=roots;format_geometry[2]=copies;
+        }
     }else if(rc!=IFS_FS_NOT_FOUND)return rc;
     uint32_t page=ifs_fs_host_legacy_codepage_v2(host);
     if(!page)page=437u;
@@ -792,7 +806,8 @@ static int common_format(const IfsFsHostRuntimeV2 *host, uint32_t variant,
     if (selected || bound) return IFS_FS_BUSY;
     if (flags) return IFS_FS_UNSUPPORTED;
     if (variant != 12u) return IFS_FS_UNSUPPORTED;
-    int cp_rc=common_select_codepage(host);if(cp_rc!=IFS_FS_OK)return cp_rc;
+    uint32_t format_geometry[3]={0};
+    int cp_rc=common_select_codepage(host,format_geometry);if(cp_rc!=IFS_FS_OK)return cp_rc;
     if (volume_label && volume_label[0]) {
         unsigned n=0u;
         while(n<=44u && volume_label[n]) ++n;
@@ -811,7 +826,7 @@ static int common_format(const IfsFsHostRuntimeV2 *host, uint32_t variant,
     io.write_at = common_write;
     io.flush = common_flush;
     io.fat_timestamp = common_timestamp;
-    if(format_volume(&io,0u,volume_label)!=0)return IFS_FS_IO_ERROR;
+    if(format_volume(&io,format_geometry[0],volume_label,format_geometry[1],format_geometry[2])!=0)return IFS_FS_IO_ERROR;
     IfsClassicFatVolume geometry;
     IfsFatV2ProbeIo probe_io={host,IFS_FS_OK};
     IfsClassicFatIo input={common_probe_read,&probe_io,host->volume_bytes};
@@ -976,7 +991,7 @@ static int common_mount(const IfsFsHostRuntimeV2 *host, void **context,
     input.device_bytes=host->volume_bytes;
     if (ifs_classic_fat_probe(&input,&geometry)!=0)
         return probe_io.error==IFS_FS_OK?IFS_FS_NOT_FOUND:probe_io.error;
-    int cp_rc=common_select_codepage(host);if(cp_rc!=IFS_FS_OK)return cp_rc;
+    int cp_rc=common_select_codepage(host,NULL);if(cp_rc!=IFS_FS_OK)return cp_rc;
     int journal_present=0;uint64_t recovered=0u;
     int journal_rc=fj_mount(host,&geometry,&journal_present,&recovered);
     if(journal_rc!=IFS_FS_OK)return journal_rc;
@@ -1801,12 +1816,14 @@ static int default_format_profile(IfsFsFormatProfileV2 *p)
 {
     if(!p || p->structure_bytes<sizeof(*p))return IFS_FS_INVALID;
     *p=(IfsFsFormatProfileV2){
-        .structure_bytes=sizeof(*p), .flags=IFS_FS_FORMAT_REQUIRE_CHECK,
+        .structure_bytes=sizeof(*p), .flags=IFS_FS_FORMAT_REQUIRE_CHECK|IFS_FS_FORMAT_ACCEPTS_LABEL,
         .format_variant=12u, .probe_variant=12u,
-        .exact_block_bytes=65536u, .layout=IFS_FS_LAYOUT_MULTI_EXTENT,
-        .minimum_bytes=255ull*1024u*1024u,
+        .layout=IFS_FS_LAYOUT_MULTI_EXTENT,
+        .minimum_bytes=160ull*1024u,
         .recommended_bytes=255ull*1024u*1024u,
-        .maximum_bytes=255ull*1024u*1024u
+        /* The upper bound depends on the selected logical sector and
+         * cluster geometry; the formatter checks the exact BPB. */
+        .maximum_bytes=0u
     };
     return IFS_FS_OK;
 }
