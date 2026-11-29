@@ -25,9 +25,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Install build and inspection prerequisites
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends build-essential binutils python3 dpkg-dev
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends build-essential binutils python3 dpkg-dev dosfstools mtools
       - name: Compile and exercise exactly one shared object
         run: make check
+      - name: Cross-check real filesystem images with independent dosfstools and mtools
+        run: bash tests/independent_exchange.sh build/FAT12.so 12 build/fat12-independent-test
       - name: Compile the GitHub source archive against the canonical Common revision
         run: bash tests/common-source.sh
       - name: Build the DEB and native source installer
