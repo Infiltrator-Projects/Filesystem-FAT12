@@ -23,9 +23,9 @@ jobs:
           test "$(nm -D --defined-only build/firmware-FAT12.so | awk '{print $3}')" = infiltrator_filesystem_api_v2
           test -z "$(nm -D --undefined-only build/firmware-FAT12.so)"
       - name: Run independent Common V2 tests on the extracted baseline ELF
-        run: build/fat12-independent-test "$PWD/build/firmware-FAT12.so" 12
+        run: build/fat12-qualification "$PWD/build/firmware-FAT12.so" 12
       - name: Exchange media with independent canonical tooling using exact extracted ELF
-        run: bash tests/independent_exchange.sh build/firmware-FAT12.so 12 build/fat12-independent-test
+        run: python3 tests/oracle.py build/firmware-FAT12.so 12 build/fat12-qualification exchange
 
   ovmf-runtime:
     runs-on: ubuntu-24.04
@@ -51,4 +51,4 @@ jobs:
           bash standalone/embed-firmware.sh build/FAT12.so
           objcopy --dump-section .infiltrator_boot=build/firmware-FAT12.so build/FAT12.so build/carrier-copy.so
       - name: Execute actual Common V2 provider under UEFI and validate resulting images
-        run: bash tests/fat_common_v2_ovmf.sh build/firmware-FAT12.so 12 .boot-oracle "$RUNNER_TEMP/ovmf/usr/share/OVMF"
+        run: bash tests/firmware-run.sh build/firmware-FAT12.so 12 .boot-oracle "$RUNNER_TEMP/ovmf/usr/share/OVMF"

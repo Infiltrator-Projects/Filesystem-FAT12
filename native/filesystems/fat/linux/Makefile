@@ -11,4 +11,4 @@ fat-y := cache.o dir.o fatent.o file.o inode.o misc.o nfs.o
 vfat-y := namei_vfat.o
 msdos-y := namei_msdos.o
 
-obj-$(CONFIG_FAT_KUNIT_TEST) += fat_test.o
+

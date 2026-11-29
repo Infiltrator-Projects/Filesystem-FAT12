@@ -14,8 +14,8 @@ clean:
 
 # Independent oracles are test-only tools. Run explicitly on disposable images.
 interoperability: check
-	bash tests/independent_exchange.sh build/$(MODULE) $(WIDTH) build/fat$(WIDTH)-independent-test
+	$(PYTHON) tests/oracle.py build/$(MODULE) $(WIDTH) build/fat$(WIDTH)-qualification exchange
 
 # Separate differential corruption gate; never reports missed damage as success.
 namespace-audit: check
-	bash tests/independent_namespace.sh build/$(MODULE) $(WIDTH) build/fat$(WIDTH)-independent-test
+	$(PYTHON) tests/oracle.py build/$(MODULE) $(WIDTH) build/fat$(WIDTH)-qualification corruption

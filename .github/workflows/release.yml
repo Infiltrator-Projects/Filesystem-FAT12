@@ -17,7 +17,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Reject prohibited FUSE before installing any build dependencies
-        run: bash tests/no-fuse.sh
+        run: |
+          if git grep -nEi '(^|[^[:alnum:]_])fuse_(main|mount|new|loop)[[:space:]]*\(' -- native/filesystems/fat/portable native/filesystems/fat/module; then exit 1; fi
   qualify:
     needs: no-fuse
     runs-on: ubuntu-24.04
@@ -29,9 +30,9 @@ jobs:
       - name: Compile and exercise exactly one shared object
         run: make check
       - name: Cross-check real filesystem images with independent dosfstools and mtools
-        run: bash tests/independent_exchange.sh build/FAT12.so 12 build/fat12-independent-test
+        run: make interoperability
       - name: Compile the GitHub source archive against the canonical Common revision
-        run: bash tests/common-source.sh
+        run: bash tests/source-archive.sh
       - name: Build the DEB and native source installer
         run: |
           make release

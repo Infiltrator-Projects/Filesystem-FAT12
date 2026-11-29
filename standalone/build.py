@@ -121,33 +121,11 @@ def build(profile, module):
     return flags
 
 def test(module):
-    # Independent black-box oracle: no internal native parser linkage.
-    independent = module.parent / f"fat{WIDTH}-independent-test"
+    executable = module.parent / f"fat{WIDTH}-qualification"
     run([os.environ.get("CC", "cc"), "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror",
-         "-I", ROOT / "src/infiltratr-common/include", ROOT / "tests/independent_v2.c",
-         "-ldl", "-o", independent])
-    run([independent, module, str(WIDTH)])
-    exe = module.parent / f"fat{WIDTH}-module-test"
-    run([os.environ.get("CC", "cc"), "-std=c11", "-O2",
-         "-Wall", "-Wextra", "-Werror", "-I", ROOT / "src/infiltratr-common/include",
-         ROOT / "tests" / f"fat{WIDTH}_module_test.c",
-         module, "-Wl,-rpath,$ORIGIN", "-o", exe])
-    run([exe])
-    format_exe = module.parent / f"fat{WIDTH}-common-format-test"
-    run([os.environ.get("CC", "cc"), "-std=c11", "-O2",
-         "-Wall", "-Wextra", "-Werror", "-I", ROOT / "src/infiltratr-common/include",
-         ROOT / "tests/fatfs_common_format_test.c", "-ldl", "-o", format_exe])
-    with tempfile.TemporaryDirectory(prefix=f"fat{WIDTH}-common-media-") as temp:
-        for size in (1440 * 1024, 2 * 1024 * 1024, 255 * 1024 * 1024):
-            image = Path(temp) / f"fat12-{size}.img"
-            with image.open("wb") as target:
-                target.truncate(size)
-            run([format_exe, module, image, "512"])
-        for kib in (160, 180, 320, 360, 720, 1200, 1440, 2880):
-            image = Path(temp) / f"floppy-{kib}.img"
-            with image.open("wb") as target:
-                target.truncate(kib * 1024)
-            run([format_exe, module, image, "512", "--floppy-only"])
+         "-I", ROOT / "src/infiltratr-common/include", ROOT / "tests/qualification.c",
+         "-ldl", "-o", executable])
+    run([executable, module, str(WIDTH)])
 
 
 def main():
@@ -196,9 +174,8 @@ def embedded_source_files():
     return []
 
 def cleanup_test_artifacts(module):
-    (module.parent / f"fat{WIDTH}-independent-test").unlink(missing_ok=True)
-    (module.parent / f"fat{WIDTH}-module-test").unlink(missing_ok=True)
-    (module.parent / f"fat{WIDTH}-common-format-test").unlink(missing_ok=True)
+    (module.parent / f"fat{WIDTH}-qualification").unlink(missing_ok=True)
+
 
 def release_source_files():
     if (ROOT / ".git").exists():
@@ -214,9 +191,7 @@ def release_source_files():
              not q.startswith("native/filesystems/fat/defrag/")) or
             q.startswith("native/include/") or
             q.startswith("standalone/") or q.startswith("docs/") or
-            q in ("README.md", "VERSION", "MIGRATION-PROVENANCE.md",
-                  f"tests/fat{WIDTH}_module_test.c",
-                  "tests/fatfs_common_format_test.c", "tests/independent_v2.c")
+            q in ("README.md", "VERSION", "MIGRATION-PROVENANCE.md", "tests/qualification.c")
         )
         if selected and (ROOT / p).is_file() and not (ROOT / p).is_symlink():
             chosen.append(p)

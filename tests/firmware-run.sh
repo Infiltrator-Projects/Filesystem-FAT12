@@ -20,7 +20,7 @@ flags=(-std=gnu11 -O2 -Wall -Wextra -Werror -fpic -fshort-wchar -mno-red-zone -f
  -DEFIX64 -DEFI_FUNCTION_WRAPPER -D__MAKEWITH_GNUEFI "-DFAT_WIDTH=$width"
  -I/usr/include/efi -I/usr/include/efi/x86_64 -I/usr/include/efi/protocol
  -I"$root/src/infiltratr-common/include" -I"$boot/boot" -I"$work")
-gcc "${flags[@]}" -c "$root/tests/fat_common_v2_ovmf.c" -o "$work/test.o"
+gcc "${flags[@]}" -c "$root/tests/firmware.c" -o "$work/test.o"
 objects=("$work/test.o")
 for s in common_v2_elf common_v2_module common_v2_memory common_v2_uefi_memory common_v2_trust; do
  gcc "${flags[@]}" -c "$boot/boot/$s.c" -o "$work/$s.o"
@@ -58,8 +58,8 @@ test "$status" = 33
 grep -Fx 'FAT-UEFI-COMMON-V2-PASS' "$work/debug.log"
 for id in A B; do
  fsck.fat -n "$work/$id.img"
- mcopy -i "$work/$id.img" ::/RESTORE.BIN "$work/restored-$id"
- printf '%s%s%s%s' "$id" "$id" "$id" "$id" > "$work/expected-$id"
+ mcopy -i "$work/$id.img" ::/RESULT.BIN "$work/restored-$id"
+ python3 -c 'import sys; sys.stdout.buffer.write(bytes(ord(sys.argv[1])+i for i in range(4)))' "$id" > "$work/expected-$id"
  cmp "$work/restored-$id" "$work/expected-$id"
  mcopy -i "$work/$id.img" ::/PROOF.TXT "$work/proof-read-$id"
  cmp "$work/proof-$id" "$work/proof-read-$id"

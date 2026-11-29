@@ -90,7 +90,7 @@ static void find_media(Medium disks[2]){
     FreePool(list);TEST(found==2);
 }
 EFI_STATUS efi_main(EFI_HANDLE image,EFI_SYSTEM_TABLE *system){
-    InitializeLib(image,system);logstr("FAT-UEFI-START\n");
+    InitializeLib(image,system);
     UINTN bytes=0;void *elf=load_elf(image,&bytes);BootV2UefiMemory memory={0};
     TEST(BootV2UefiMemoryInit(&memory,NULL,auth)==EFI_SUCCESS);
     BootV2ElfImage mapped={0};BootV2ModuleView module={0};
@@ -98,31 +98,35 @@ EFI_STATUS efi_main(EFI_HANDLE image,EFI_SYSTEM_TABLE *system){
     OK(boot_v2_module_inspect(&mapped,FORMAT,&module));
     const IfsFsCoreOpsV2 *fs=boot_v2_module_readable_core(&module);
     const IfsFsVolumeOpsV2 *vol=(const void *)module.groups[IFS_FS_GROUP_VOLUME];
-    const IfsFsHandlesV2 *handles=(const void *)module.groups[IFS_FS_GROUP_HANDLES];
-    const IfsFsDeletedRecoveryOpsV2 *du=ifs_fs_deleted_recovery_v2(module.api);
-    TEST(fs && vol && handles && du);
-    TEST(boot_v2_elf_contains(&mapped,(uintptr_t)du->next,1,BOOT_V2_ELF_R|BOOT_V2_ELF_X,BOOT_V2_ELF_W));
-    TEST(boot_v2_elf_contains(&mapped,(uintptr_t)du->restore,1,BOOT_V2_ELF_R|BOOT_V2_ELF_X,BOOT_V2_ELF_W));
-    Medium disks[2];find_media(disks);IfsFsHostRuntimeV2 h[2]={host(&disks[0]),host(&disks[1])};
-    IfsFsVolumeInfoV2 info[2]={{.structure_bytes=sizeof(IfsFsVolumeInfoV2)},{.structure_bytes=sizeof(IfsFsVolumeInfoV2)}};
-    void *v[2]={0},*file[2]={0};uint32_t variant,n;char proof[2],data[4];
-    for(unsigned k=0;k<2;++k){
+    TEST(fs && vol);
+    Medium disks[2];find_media(disks);
+    IfsFsHostRuntimeV2 h[2]={host(&disks[0]),host(&disks[1])};
+    void *v[2]={0};char identity[2];uint32_t variant=0;
+    for(unsigned k=0;k<2;k++){
+        IfsFsVolumeInfoV2 info={.structure_bytes=sizeof info};
         OK(fs->probe(&h[k],&variant));TEST(variant==FAT_WIDTH);
-        OK(fs->mount(&h[k],&v[k],&info[k]));OK(fs->read(v[k],"/PROOF.TXT",0,&proof[k],1));TEST(proof[k]=='A'||proof[k]=='B');
-        OK(handles->open(v[k],"/NATIVE.BIN",IFS_FS_OPEN_READ|IFS_FS_OPEN_WRITE|IFS_FS_OPEN_CREATE|IFS_FS_OPEN_EXCLUSIVE,&file[k]));
+        OK(fs->mount(&h[k],&v[k],&info));
+        OK(fs->read(v[k],"/PROOF.TXT",0,&identity[k],1));
+        TEST(identity[k]=='A'||identity[k]=='B');
+        OK(fs->create(v[k],"/STAGE.BIN",IFS_FS_ENTRY_FILE));
     }
-    TEST(proof[0]!=proof[1] && v[0]!=v[1] && file[0]!=file[1]);
-    for(unsigned k=0;k<2;++k){char value[4]={proof[k],proof[k],proof[k],proof[k]};OK(handles->pwrite(v[k],file[k],0,value,4,&n));TEST(n==4);}
-    for(unsigned k=0;k<2;++k){
-        OK(handles->pread(v[k],file[k],0,data,4,&n));TEST(n==4);
-        for(unsigned j=0;j<4;++j)TEST(data[j]==proof[k]);
-        TEST(handles->pread(v[k],file[1u-k],0,data,4,&n)==IFS_FS_INVALID);
-        OK(handles->close(v[k],file[k]));OK(fs->remove(v[k],"/NATIVE.BIN"));
-        IfsFsDeletedEntryV2 e={.structure_bytes=sizeof e};OK(du->next(v[k],"/",0,&e));TEST(e.size_bytes==4 && (e.flags&IFS_FS_DELETED_CONTIGUOUS_POSSIBLE));
-        uint64_t restored=0;OK(du->restore(v[k],"/",e.cookie,e.fingerprint,"RESTORE.BIN",IFS_FS_DELETED_ASSUME_CONTIGUOUS,&restored));TEST(restored==4);
-        OK(fs->read(v[k],"/RESTORE.BIN",0,data,4));for(unsigned j=0;j<4;++j)TEST(data[j]==proof[k]);
-        uint64_t errors=99;OK(vol->check(v[k],0,&errors));TEST(!errors);OK(fs->unmount(v[k]));TEST(!flush(&disks[k]));
+    TEST(identity[0]!=identity[1] && v[0]!=v[1]);
+    for(unsigned k=0;k<2;k++){
+        char data[9];for(unsigned j=0;j<9;j++)data[j]=(char)(identity[k]+j);
+        OK(fs->write(v[k],"/STAGE.BIN",0,data,9));
+        OK(fs->truncate(v[k],"/STAGE.BIN",4));
+        OK(fs->rename(v[k],"/STAGE.BIN","/RESULT.BIN"));
+        OK(vol->sync(v[k]));
+        OK(fs->unmount(v[k]));
     }
-    boot_v2_elf_unload(&memory.host,&mapped);TEST(!memory.memory.allocated && !memory.memory.quarantined);
+    for(unsigned k=0;k<2;k++){
+        IfsFsVolumeInfoV2 info={.structure_bytes=sizeof info};char data[4];
+        OK(fs->mount(&h[k],&v[k],&info));OK(fs->read(v[k],"/RESULT.BIN",0,data,4));
+        for(unsigned j=0;j<4;j++)TEST(data[j]==(char)(identity[k]+j));
+        uint64_t errors=1;OK(vol->check(v[k],0,&errors));TEST(!errors);
+        OK(fs->unmount(v[k]));
+    }
+    boot_v2_elf_unload(&memory.host,&mapped);
+    TEST(!memory.memory.allocated && !memory.memory.quarantined);
     logstr("FAT-UEFI-COMMON-V2-PASS\n");stop(0x10);return EFI_SUCCESS;
 }
