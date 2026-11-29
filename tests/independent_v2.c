@@ -243,7 +243,9 @@ static void save_fixture(const Image *i,const char *dir,const char *name)
 static int namespace_audit(Image *i,unsigned width,const char *dir)
 {
     static const char *names[]={"duplicate-short-name","illegal-short-name",
-        "lfn-checksum","orphan-lfn","wrong-dot","wrong-dotdot","label-conflict"};
+        "lfn-checksum","orphan-lfn","wrong-dot","wrong-dotdot","label-conflict",
+        "directory-size","missing-root-label","lfn-reserved","lfn-start-cluster",
+        "primary-fat-header","invalid-root-label"};
     unsigned missed=0;
     for(unsigned test=0;test<sizeof names/sizeof names[0];++test){
         IfsFsHostRuntimeV2 h=host(i);void *v=NULL;
@@ -256,6 +258,13 @@ static int namespace_audit(Image *i,unsigned width,const char *dir)
         OK(fs->create(v,"/PARENT",IFS_FS_ENTRY_DIRECTORY));
         OK(fs->create(v,"/PARENT/CHILD",IFS_FS_ENTRY_DIRECTORY));
         OK(vol->set_label(v,"AUDIT"));
+        if(test==2 || test==9 || test==10)
+            OK(fs->write(v,"/Long filename for audit.txt",0,"keep",4));
+        if(test==7) {
+            OK(fs->create(v,"/PARENT/CHILD/DATA.TXT",IFS_FS_ENTRY_FILE));
+            OK(fs->write(v,"/PARENT/CHILD/DATA.TXT",0,"keep",4));
+        }
+        if(test==11)OK(fs->write(v,"/FIRST.TXT",0,"keep",4));
         OK(vol->check(v,0,&errors));REQUIRE(!errors);
         OK(fs->unmount(v));
         Geometry g=geometry(i,width);
@@ -265,7 +274,7 @@ static int namespace_audit(Image *i,unsigned width,const char *dir)
         REQUIRE(first && second && parent);
         if(test==0)memcpy(second,first,11);
         else if(test==1)first[0]=' ';
-        else if(test==2 || test==3){
+        else if(test==2 || test==3 || test==9 || test==10){
             unsigned char *lfn=NULL;
             for(unsigned j=0;j<le16(i->p+17);++j){
                 unsigned char *q=i->p+g.root+32u*j;
@@ -274,6 +283,8 @@ static int namespace_audit(Image *i,unsigned width,const char *dir)
             }
             REQUIRE(lfn);
             if(test==2)lfn[13]^=0x5au;
+            else if(test==9)lfn[12]=1u;
+            else if(test==10)lfn[26]=2u;
             else {
                 unsigned char *q=lfn;
                 while(q< i->p+g.data && q[11]==15u)q+=32u;
@@ -295,7 +306,18 @@ static int namespace_audit(Image *i,unsigned width,const char *dir)
             unsigned char *dot=cd+(test==4?0u:32u);
             REQUIRE(dot[0]=='.');
             dot[26]=dot[27]=0; /* neither child's self nor parent is root */
-        }else memcpy(i->p+43,"CONFLICT   ",11);
+        }else if(test==6)memcpy(i->p+43,"CONFLICT   ",11);
+        else if(test==7)parent[28]=19u;
+        else if(test==11){
+            REQUIRE(g.copies>=2);
+            size_t start=(size_t)le16(i->p+14)*le16(i->p+11);
+            i->p[start]=0;
+            i->p[start+1]=0;
+        }else{
+            unsigned char *label=root_entry(i,&g,"AUDIT      ");REQUIRE(label && label[11]==8u);
+            if(test==8)label[0]=0xe5u;
+            else if(test==12)label[0]='?';
+        }
         save_fixture(i,dir,names[test]);
         h.capabilities=IFS_FS_HOST_READ_ONLY;h.write_at=NULL;h.flush=NULL;
         unsigned writes=i->writes;v=NULL;errors=0;
@@ -315,10 +337,26 @@ static int namespace_audit(Image *i,unsigned width,const char *dir)
              * Validate the resulting image with both CHECK and dosfstools. */
             h=host(i);v=NULL;uint64_t repaired=0;
             OK(fs->mount(&h,&v,&info));
+            if(test==11){
+                unsigned before=i->writes;
+                REQUIRE(fs->write(v,"/FIRST.TXT",0,"bad!",4)!=IFS_FS_OK);
+                REQUIRE(i->writes==before);
+            }
             OK(vol->repair(v,0,&repaired));REQUIRE(repaired>0);
             OK(vol->check(v,0,&errors));REQUIRE(!errors);
             repaired=99;
             OK(vol->repair(v,0,&repaired));REQUIRE(!repaired);
+            OK(fs->unmount(v));OK(fs->mount(&h,&v,&info));
+            char payload[4];
+            if(test==2 || test==9 || test==10){
+                OK(fs->read(v,"/Long filename for audit.txt",0,payload,4));REQUIRE(!memcmp(payload,"keep",4));
+            }
+            if(test==7){OK(fs->read(v,"/PARENT/CHILD/DATA.TXT",0,payload,4));REQUIRE(!memcmp(payload,"keep",4));}
+            if(test==11){OK(fs->read(v,"/FIRST.TXT",0,payload,4));REQUIRE(!memcmp(payload,"keep",4));}
+            if(test==8 || test==12){
+                REQUIRE(!memcmp(i->p+43,"NO NAME    ",11));
+                char label[64];uint32_t bytes=99;OK(vol->label(v,label,sizeof label,&bytes));REQUIRE(!bytes);
+            }
             OK(fs->unmount(v));
             char fixed[80];
             int len=snprintf(fixed,sizeof fixed,"repaired-%s",names[test]);

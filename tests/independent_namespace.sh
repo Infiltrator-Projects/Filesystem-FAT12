@@ -27,6 +27,12 @@ for image in "$work"/*.img; do
     wrong-dot.img) expected="Invalid '\.' entry|Expected a valid '\.' entry" ;;
     wrong-dotdot.img) expected="Invalid '\.\.' entry|Expected a valid '\.\.' entry" ;;
     label-conflict.img) expected='label.*root directory.*label.*boot sector.*different' ;;
+    directory-size.img) expected='Directory has non-zero size' ;;
+    missing-root-label.img) expected='no volume label in root directory' ;;
+    lfn-reserved.img) expected='Reserved field in VFAT long filename slot is not 0' ;;
+    lfn-start-cluster.img) expected='Start cluster field in VFAT long filename slot is not 0' ;;
+    primary-fat-header.img) expected='FATs differ|FAT.*corrupt|FAT.*invalid|FAT.*media' ;;
+    invalid-root-label.img) expected='Volume label.*not valid' ;;
     *) exit 1 ;;
   esac
   if [[ "$rc" != 0 && "$rc" != 1 ]] || ! grep -Ei "$expected" "$image.log" ||
@@ -36,7 +42,7 @@ for image in "$work"/*.img; do
   fi
   count=$((count+1))
 done
-[[ "$count" == 7 && "$oracle_fail" == 0 ]] || exit 1
+[[ "$count" == 13 && "$oracle_fail" == 0 ]] || exit 1
 if [[ "$native" == 0 ]]; then
   repaired_count=0
   for image in "$work"/repaired-*.img; do
@@ -46,6 +52,6 @@ if [[ "$native" == 0 ]]; then
     [[ "$(sha256sum "$image")" == "$before" ]]
     repaired_count=$((repaired_count+1))
   done
-  [[ "$repaired_count" == 7 ]]
+  [[ "$repaired_count" == 13 ]]
 fi
 exit "$native"
