@@ -101,12 +101,12 @@ static int relocation_regression(const IfsFsModuleApiV2 *api,IfsFsHostRuntimeV2 
     void *session=NULL,*plan=NULL;
     int rc=1;
 #define RELOC_CHECK(x) do{if(!(x)){fprintf(stderr,"FAT12 relocation line %d: %s\n",__LINE__,#x);goto cleanup;}}while(0)
-    for(unsigned pass=0u;pass<4u;++pass){
+    for(unsigned pass=0u;pass<5u;++pass){
         RELOC_CHECK(vol->format(io,12u,NULL,0u)==IFS_FS_OK);
         uint8_t foreign_boot[512];
         RELOC_CHECK(pread(disk->fd,foreign_boot,512u,0)==512);
         const int journaled=!memcmp(foreign_boot+3,"IFSJFAT1",8u);
-        if(pass==3u && journaled){
+        if(pass>=3u && journaled){
             /* An ordinary FAT volume may reserve more than one sector.
              * Remove the private OEM marker and erase the journal area.
              * The provider must not recreate either during relocation. */
@@ -173,6 +173,23 @@ static int relocation_regression(const IfsFsModuleApiV2 *api,IfsFsHostRuntimeV2 
              * consistent, potentially still fragmented filesystem. */
             RELOC_CHECK(defrag->plan(session,"/",10u,&plan)==IFS_FS_OK && plan);
         }
+        if(pass==4u){
+            disk->fail_flush=disk->flushes+2u;
+            RELOC_CHECK(defrag->execute(session,plan,&moved)!=IFS_FS_OK);
+            disk->fail_flush=0u;
+            defrag->release_plan(session,plan);plan=NULL;
+            RELOC_CHECK(fs->unmount(session)==IFS_FS_IO_ERROR);session=NULL;
+            RELOC_CHECK(fs->mount(io,&session,&info)==IFS_FS_OK);
+            uint64_t repaired=UINT64_MAX;
+            RELOC_CHECK(defrag->recover(session,0u,&repaired)==IFS_FS_OK && repaired==1u);
+            for(unsigned j=0u;j<3u;++j){
+                RELOC_CHECK(fs->read(session,"/F0000000.CHK",(uint64_t)j*unit,actual,unit)==IFS_FS_OK);
+                for(uint32_t k=0u;k<unit;++k)
+                    RELOC_CHECK(actual[k]==(uint8_t)(k*13u+j*47u));
+            }
+            RELOC_CHECK(defrag->recover(session,0u,&repaired)==IFS_FS_OK && !repaired);
+            RELOC_CHECK(defrag->plan(session,"/",10u,&plan)==IFS_FS_OK && plan);
+        }
         RELOC_CHECK(defrag->execute(session,plan,&moved)==IFS_FS_OK);
         RELOC_CHECK(defrag->verify(session,plan)==IFS_FS_OK);
         defrag->release_plan(session,plan);plan=NULL;
@@ -180,7 +197,7 @@ static int relocation_regression(const IfsFsModuleApiV2 *api,IfsFsHostRuntimeV2 
         RELOC_CHECK(fs->mount(&ro,&session,&info)==IFS_FS_OK);
         uint8_t boot[512];
         RELOC_CHECK(pread(disk->fd,boot,sizeof boot,0)==(ssize_t)sizeof boot);
-        if(pass==3u){
+        if(pass>=3u){
             RELOC_CHECK(!memcmp(boot,foreign_boot,512u));
             uint8_t blank[512]={0},sector_data[512];
             for(unsigned n=1;n<read16(foreign_boot+14);++n){

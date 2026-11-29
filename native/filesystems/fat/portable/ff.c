@@ -4313,6 +4313,23 @@ FRESULT f_sync (
 	LEAVE_FF(fs, res);
 }
 
+/* Attach a fully validated, unowned FAT chain to a new short directory
+ * entry. The caller has proved ownership and chain length before entry
+ * creation. Never allocate, truncate or free clusters here. */
+FRESULT f_ifs_link_orphan (const TCHAR* path, DWORD first, FSIZE_t bytes)
+{
+    FIL fp;
+    if (first < 2 || !bytes) return FR_INVALID_PARAMETER;
+    FRESULT rc = f_open(&fp, path, FA_CREATE_NEW | FA_WRITE);
+    if (rc != FR_OK) return rc;
+    fp.obj.sclust = first;
+    fp.obj.objsize = bytes;
+    fp.flag |= FA_MODIFIED;
+    rc = f_sync(&fp);
+    FRESULT closed = f_close(&fp);
+    return rc == FR_OK ? closed : rc;
+}
+
 #endif /* !FF_FS_READONLY */
 
 

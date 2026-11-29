@@ -529,16 +529,127 @@ done:
     if(fat)h->release(h->context,fat);
     return rc;
 }
+/* Recover complete, disconnected chains on a conventional FAT volume.
+ * A damaged reachable chain, ambiguous mirror, shared tail or cycle is
+ * refused before mutation. Preserve the entire allocated extent because
+ * the original logical length and filename cannot be reconstructed. */
+typedef struct {uint32_t first,bytes;char path[20];} FrLost;
+static int fr_lost_candidate(const FatRelocPlan *p,const uint8_t *fat,uint32_t c)
+{
+    uint32_t v=fr_entry(fat,c);
+    return !p->owner[c] && v && !(v>=0xff0u && v<=0xff7u);
+}
+static int fr_recover_foreign(void *context,const IfsClassicFatVolume *g,uint64_t *repaired)
+{
+    const IfsFsHostRuntimeV2 *h=&common_session.host;
+    if(!fj_writable(h,g))return IFS_FS_ACCESS;
+    const uint32_t limit=g->cluster_count+2u,sector=g->bytes_per_sector;
+    const uint32_t bytes=(uint32_t)g->sectors_per_fat*sector;
+    FatRelocPlan *p=h->allocate(h->context,sizeof(*p));
+    uint8_t *fat=h->allocate(h->context,bytes),*mirror=h->allocate(h->context,bytes);
+    uint8_t *data=h->allocate(h->context,g->cluster_bytes);
+    uint8_t *incoming=h->allocate(h->context,limit);
+    FrLost *lost=h->allocate(h->context,(size_t)limit*sizeof(*lost));
+    uint32_t orphaned=0u,claimed=0u,count=0u;
+    int rc=IFS_FS_NO_MEMORY;
+    if(!p || !fat || !mirror || !data || !incoming || !lost)goto done;
+    memset(p,0,sizeof(*p));p->geometry=*g;
+    memset(incoming,0,limit);
+    rc=ifs_fs_host_read_bytes_v2(h,g->fat_offset,fat,bytes);
+    if(rc!=IFS_FS_OK)goto done;
+    for(uint32_t k=1u;k<g->fat_copies;++k){
+        rc=ifs_fs_host_read_bytes_v2(h,g->fat_offset+(uint64_t)k*bytes,mirror,bytes);
+        if(rc!=IFS_FS_OK)goto done;
+        for(uint32_t n=0u;n<limit;++n)
+            if(fr_entry(fat,n)!=fr_entry(mirror,n)){rc=IFS_FS_CORRUPT;goto done;}
+    }
+    FrWalk walk={p,h,fat,data};
+    rc=fj_walk_directories(h,g,fat,fr_record,&walk);
+    if(rc!=IFS_FS_OK)goto done;
+    for(uint32_t n=2u;n<limit;++n){
+        if(fr_cancel(h)){rc=IFS_FS_BUSY;goto done;}
+        if(!fr_lost_candidate(p,fat,n))continue;
+        ++orphaned;
+        uint32_t next=fr_entry(fat,n);
+        if(n>=0xff0u || (next<0xff8u &&
+           (next<2u || next>=limit || next>=0xff0u ||
+            !fr_lost_candidate(p,fat,next) || ++incoming[next]>1u))){
+            rc=IFS_FS_CORRUPT;goto done;
+        }
+    }
+    for(uint32_t n=2u;n<limit;++n){
+        if(incoming[n] || !fr_lost_candidate(p,fat,n))continue;
+        uint32_t current=n,blocks=0u;
+        for(;;){
+            if(fr_cancel(h)){rc=IFS_FS_BUSY;goto done;}
+            if(current<2u || current>=limit || !fr_lost_candidate(p,fat,current)){
+                rc=IFS_FS_CORRUPT;goto done;
+            }
+            p->owner[current]=FR_PIN;++blocks;++claimed;
+            uint32_t next=fr_entry(fat,current);
+            if(next>=0xff8u)break;
+            current=next;
+        }
+        uint64_t size=(uint64_t)blocks*g->cluster_bytes;
+        if(size>UINT32_MAX){rc=IFS_FS_UNSUPPORTED;goto done;}
+        lost[count].first=n;lost[count].bytes=(uint32_t)size;++count;
+    }
+    if(claimed!=orphaned){rc=IFS_FS_CORRUPT;goto done;}
+    /* A fixed FAT12/16 root cannot grow. Verify all required directory
+     * slots and unique 8.3 names before creating any recovered file. */
+    uint8_t buf[4096];uint32_t free_slots=0u;int ended=0;
+    for(uint32_t n=0u;n<g->root_entries;++n){
+        uint32_t off=n*32u;
+        if(!ended && !(off%sector)){
+            rc=fj_read(h,g,(uint32_t)(g->root_offset/sector)+off/sector,buf);
+            if(rc!=IFS_FS_OK)goto done;
+        }
+        if(!ended && !buf[off%sector])ended=1;
+        if(ended || buf[off%sector]==0xe5u)++free_slots;
+    }
+    if(count>free_slots){rc=IFS_FS_NO_SPACE;goto done;}
+    uint32_t id=0u;
+    const char hex[]="0123456789ABCDEF";
+    for(uint32_t n=0u;n<count;++n){
+        for(;;){
+            if(fr_cancel(h)){rc=IFS_FS_BUSY;goto done;}
+            if(id>g->root_entries+count){rc=IFS_FS_NO_SPACE;goto done;}
+            char *path=lost[n].path;
+            memcpy(path,"0:/F0000000.CHK",16u);
+            uint32_t value=id++;
+            for(uint32_t k=0u;k<7u;++k){path[10u-k]=hex[value&15u];value>>=4;}
+            FILINFO info={0};FRESULT fr=f_stat(path,&info);
+            if(fr==FR_NO_FILE)break;
+            if(fr!=FR_OK){rc=fat_status(fr);goto done;}
+        }
+    }
+    for(uint32_t n=0u;n<count;++n){
+        if(fr_cancel(h)){rc=IFS_FS_BUSY;goto done;}
+        FRESULT fr=f_ifs_link_orphan(lost[n].path,lost[n].first,lost[n].bytes);
+        if(fr!=FR_OK){common_session.mutation_fault=1;rc=fat_status(fr);goto done;}
+    }
+    uint32_t errors=0u;rc=common_check(context,&errors);
+    if(rc==IFS_FS_OK && errors)rc=IFS_FS_CORRUPT;
+    if(rc==IFS_FS_OK)*repaired=count;
+done:
+    if(lost)h->release(h->context,lost);
+    if(incoming)h->release(h->context,incoming);
+    if(data)h->release(h->context,data);
+    if(mirror)h->release(h->context,mirror);
+    if(fat)h->release(h->context,fat);
+    if(p)h->release(h->context,p);
+    return rc;
+}
 static int fr_recover(void *context,uint32_t flags,uint64_t *repaired)
 {
     if(!repaired)return IFS_FS_INVALID;
     *repaired=0u;
     if(!common_session_valid(context) || flags)return IFS_FS_INVALID;
     if(common_session.host.capabilities&IFS_FS_HOST_READ_ONLY)return IFS_FS_ACCESS;
-    if(!common_session.journal_present)return IFS_FS_UNSUPPORTED;
     if(common_session.reloc_plan)return IFS_FS_BUSY;
     IfsClassicFatVolume g;
     int rc=fr_geometry(&common_session.host,&g);if(rc!=IFS_FS_OK)return rc;
+    if(!common_session.journal_present)return fr_recover_foreign(context,&g,repaired);
     uint32_t identity=0u;uint8_t header[4096];
     rc=fj_identity(&common_session.host,&g,&identity);if(rc!=IFS_FS_OK)return rc;
     rc=fj_select(&common_session.host,&g,identity,header);if(rc!=IFS_FS_OK)return rc;
