@@ -1,0 +1,42 @@
+# Canonical comparison — FAT12
+
+The FAT specification defines the on-media format; Linux FAT, dosfstools and upstream ChaN FatFs provide complementary independent implementations. The native Common V2 provider remains the only implementation in the installed product. External tools are test oracles only.
+
+## Verified observations
+
+The previous released binaries (0.1.39) and new clean-media model and bidirectional exchange tests passed. The independent namespace test reported **7 of 7 corruptions missed** on the previous test revision. The provider returned a successful CHECK with zero errors in every case. The defect is in integrity/repair coverage, not an inability to read normal VFAT names.
+
+| Case | Canonical reference | Native result |
+|---|---|---|
+| Duplicate short filename | dosfstools check_dir | missed |
+| Illegal short filename | dosfstools bad_name / check_dir | missed |
+| Broken LFN checksum | dosfstools lfn_add_slot / lfn_get | missed |
+| Orphaned LFN slots | dosfstools lfn_check_orphaned | missed |
+| Wrong dot and dotdot links | dosfstools handle_dot | both missed |
+| Conflicting boot/root volume labels | dosfstools check_label | missed |
+
+The test fixtures are retained as executable failing requirements. Initial canonical logs confirmed duplicate names, invalid short names, label conflicts and bad LFN checksum diagnostics. The LFN diagnostic may have a zero exit status in read-only fsck; the test now requires the specific message and verifies no image mutation for all seven cases.
+
+## Other source-level differences
+
+- Both providers use native FAT12/FAT16 BPB-derived cluster limits and the FatFs R0.16 patch-2 engine. Linux's fat12_ent_get and fat16_ent_get accept upper in-range links before their bad-cluster thresholds. The earlier upper-link fix is consistent with this implementation. dosfstools additionally avoids ambiguous geometry close to the FAT12/FAT16 cutover when formatting; a producer must distinguish format classification from conservative new-volume selection.
+- Linux fat_set_state updates the boot-sector dirty byte for FAT12 and FAT16. Our FAT16 implements the FAT[1] clean-shutdown and hard-error bits, but the Linux boot-sector dirty convention is not implemented in either native provider. FAT12 must not invent FAT16 status bits.
+- Linux supplies mount-time timezone policy through fat_tz_offset. The native Common V2 host contract does not currently carry an offset; the providers use deterministic civil-time conversion. This requires a shared host policy, not an on-disk format change.
+- Linux includes optional DOS 1.x static geometry for 160/180/320/360 KiB BPB-less FAT12 floppies. The current BPB-based native FAT12 probe does not implement that historical profile.
+- FatFs supports multiple logical volumes through FF_VOLUMES. Both native providers are configured for one active volume per loaded image. This is a runtime/session architecture limitation rather than an on-disk interoperability failure.
+- dosfstools supplies a wider integrity and repair policy surface, including name repair, label reconciliation, explicit choice of FAT copy and optional best-effort deleted-file recovery. Current native mirror selection deliberately refuses ambiguous authorities; recovery choices must not silently destroy data.
+- Native providers already support file and directory I/O, native format, metadata, allocation maps, defragmentation and growth planning, journal/foreign recovery, mirror repair, scrub, trim, and bad-cluster retirement. Kernel VFS or FUSE implementation features are not requirements of a freestanding .so.
+
+## Source references
+
+- Linux: https://github.com/torvalds/linux/blob/master/fs/fat/fatent.c
+- Linux: https://github.com/torvalds/linux/blob/master/fs/fat/inode.c
+- Linux: https://github.com/torvalds/linux/blob/master/fs/fat/misc.c
+- Linux: https://github.com/torvalds/linux/blob/master/Documentation/filesystems/vfat.rst
+- dosfstools: https://github.com/dosfstools/dosfstools/blob/master/src/check.c
+- dosfstools: https://github.com/dosfstools/dosfstools/blob/master/src/lfn.c
+- dosfstools: https://github.com/dosfstools/dosfstools/blob/master/src/fat.c
+- dosfstools: https://github.com/dosfstools/dosfstools/blob/master/src/mkfs.fat.c
+- ChaN: https://elm-chan.org/fsw/ff/doc/config.html
+
+This is a focused source comparison plus independent media testing, not a proof that every line of every external implementation has been exhaustively compared. Production defects identified here require native fixes and new green qualification before claiming completion.

@@ -109,8 +109,12 @@ jobs:
           done
           cmp "$RUNNER_TEMP/manual-root/System/Resources/Documentation/Filesystem-FAT12.pdf" \
               "$RUNNER_TEMP/portable-root/System/Resources/Documentation/Filesystem-FAT12.pdf"
+  namespace-audit:
+    uses: ./.github/workflows/namespace-audit.yml
+  embedded-firmware:
+    uses: ./.github/workflows/drivers.yml
   publish:
-    needs: [qualify, manual-package]
+    needs: [qualify, manual-package, namespace-audit, embedded-firmware]
     if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     runs-on: ubuntu-24.04
     permissions:

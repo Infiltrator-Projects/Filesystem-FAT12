@@ -8,7 +8,7 @@ Existing targeted repair, power-loss, firmware, format-profile and packaging che
 
 ## Differential corruption audit
 
-`make namespace-audit` constructs seven independent damaged images: duplicate or illegal short names, broken long-name checksum or orphan slots, bad dot and dotdot links, and mismatched boot/root labels. The native checker must detect each without modifying the image; dosfstools independently checks the identical bytes. Missed defects are failures, not skips. The namespace audit is separate from the clean-media release qualification while native namespace repairs are being evaluated. The CI workflow records the audit separately and does not disguise failures.
+`make namespace-audit` constructs seven independent damaged images: duplicate or illegal short names, broken long-name checksum or orphan slots, bad dot and dotdot links, and mismatched boot/root labels. The native checker must detect each without modifying the image; dosfstools independently checks the identical bytes. Missed defects are failures, not skips. The namespace audit is a separate required release job. Publication requires its success as well as clean-media, package and embedded firmware qualification. The canonical oracle requires the specific diagnostic, including nonfatal VFAT diagnostics, rather than relying solely on fsck.fat exit status.
 
 ## Maintenance and firmware profile
 
