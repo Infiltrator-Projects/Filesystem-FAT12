@@ -4,8 +4,9 @@
  * Analyze every directory and both allocation mirrors before writing.
  * Directory allocations have priority and remain unchanged. Repair
  * unambiguous circular and short chains, inconsistent file lengths and
- * invalid regular-file pointers. Do not select between cross-linked
- * files, discard orphan allocations or guess about damaged directories.
+ * invalid regular-file pointers. Cross-linked regular files receive
+ * independent copies of their readable shared allocation. Never select
+ * between competing directory owners or discard orphan allocation.
  * Only a fully accounted allocation graph may reach the commit stage.
  */
 #ifndef IFS_FAT12_REPAIR_H
@@ -20,13 +21,27 @@ typedef struct {
     const IfsClassicFatVolume *g;
     const uint8_t *original;
     uint8_t *after;
-    uint32_t *owner;
-    uint32_t file_id,changes;
+    uint32_t *owner,*seen,*clone_source;
+    uint32_t file_id,changes,free_cursor;
     int directories;
     FrRepairEntry *patches;
 } FrRepair;
 static int fr_repair_valid(const FrRepair *p,uint32_t c)
 {return c>=2u && c<p->g->cluster_count+2u && c<0xff0u;}
+/* Reserve originally free space only. Never overwrite existing data
+ * or use a cluster merely because another repair might free it. */
+static uint32_t fr_repair_clone(FrRepair *p,uint32_t source,uint32_t id)
+{
+    while(fr_repair_valid(p,p->free_cursor)){
+        uint32_t c=p->free_cursor++;
+        if(!fr_entry(p->original,c) && !p->owner[c]){
+            p->owner[c]=id;p->clone_source[c]=source;
+            fr_set(p->after,c,0xfffu);++p->changes;
+            return c;
+        }
+    }
+    return 0u;
+}
 static int fr_repair_entry(void *context,const uint8_t *e,uint32_t sector,uint32_t offset)
 {
     FrRepair *p=context;
@@ -48,25 +63,31 @@ static int fr_repair_entry(void *context,const uint8_t *e,uint32_t sector,uint32
     const uint32_t id=++p->file_id,size=fj_u32(e+28),unit=p->g->cluster_bytes;
     const uint32_t needed=size/unit+(size%unit!=0u);
     uint32_t count=0u,previous=0u,first=c;
-    /* A free/bad/reserved entry is never a readable file cluster.
-     * A repeated cluster of this file is a loop, not another payload
-     * extent. Ownership belonging to a different file is ambiguous. */
+    /* A repeated source cluster is a loop. A shared regular-file
+     * cluster is cloned, not silently assigned to the first file.
+     * A directory cluster cannot be reinterpreted as file payload. */
     while(count<needed && fr_repair_valid(p,c)){
         if(fr_cancel(p->host))return IFS_FS_BUSY;
-        if(p->owner[c]){
-            if(p->owner[c]!=id)return IFS_FS_CORRUPT;
-            break;
-        }
         const uint32_t next=fr_entry(p->original,c);
         if(!next || (next>=0xff0u && next<0xff8u))break;
-        p->owner[c]=id;
-        previous=c;++count;
+        if(p->seen[c]==id)break;
+        p->seen[c]=id;
+        if(p->owner[c]==UINT32_MAX)return IFS_FS_CORRUPT;
+        uint32_t target=c;
+        if(p->owner[c]){
+            target=fr_repair_clone(p,c,id);
+            if(!target)return IFS_FS_NO_SPACE;
+        }else p->owner[c]=id;
+        if(!count)first=target;
+        if(previous && fr_entry(p->after,previous)!=target){
+            fr_set(p->after,previous,(uint16_t)target);++p->changes;
+        }
+        previous=target;++count;
         if(next>=0xff8u)break;
         c=next;
     }
     if(previous && fr_entry(p->after,previous)<0xff8u){
-        fr_set(p->after,previous,0xfffu);
-        ++p->changes;
+        fr_set(p->after,previous,0xfffu);++p->changes;
     }
     uint32_t bytes=size;
     if(count<needed)bytes=count*unit;
@@ -93,10 +114,17 @@ static int fr_repair_chains(void *context,uint64_t *repaired)
     uint32_t limit=g.cluster_count+2u;
     uint8_t *fat=h->allocate(h->context,bytes),*after=h->allocate(h->context,bytes);
     uint32_t *owners=h->allocate(h->context,(size_t)limit*sizeof(*owners));
-    FrRepair p={.host=h,.g=&g,.original=fat,.after=after,.owner=owners,.directories=1};
+    uint32_t *seen=h->allocate(h->context,(size_t)limit*sizeof(*seen));
+    uint32_t *clones=h->allocate(h->context,(size_t)limit*sizeof(*clones));
+    uint8_t *payload=h->allocate(h->context,g.cluster_bytes);
+    uint8_t *readback=h->allocate(h->context,g.cluster_bytes);
+    FrRepair p={.host=h,.g=&g,.original=fat,.after=after,.owner=owners,
+        .seen=seen,.clone_source=clones,.free_cursor=2u,.directories=1};
     rc=IFS_FS_NO_MEMORY;
-    if(!fat || !after || !owners)goto done;
+    if(!fat || !after || !owners || !seen || !clones || !payload || !readback)goto done;
     memset(owners,0,(size_t)limit*sizeof(*owners));
+    memset(seen,0,(size_t)limit*sizeof(*seen));
+    memset(clones,0,(size_t)limit*sizeof(*clones));
     rc=ifs_fs_host_read_bytes_v2(h,g.fat_offset,fat,bytes);if(rc!=IFS_FS_OK)goto done;
     for(uint32_t copy=1u;copy<g.fat_copies;++copy){
         rc=ifs_fs_host_read_bytes_v2(h,g.fat_offset+(uint64_t)copy*bytes,after,bytes);
@@ -126,9 +154,25 @@ static int fr_repair_chains(void *context,uint64_t *repaired)
     if(fr_cancel(h)){rc=IFS_FS_BUSY;goto done;}
     IfsFatfsIo transport=device;
     if(detach()!=0){rc=IFS_FS_IO_ERROR;goto fault;}
-    /* Publish allocation corrections before the matching logical lengths.
-     * If interrupted, a repeat repair can finish the remaining entries.
-     * No payload sectors, filenames or unselected metadata are modified. */
+    /* Copy and verify all shared payload into originally free clusters
+     * before publishing any allocation or directory change. The source
+     * payload remains untouched even if this stage is interrupted. */
+    int copied=0;
+    for(uint32_t c=2u;c<limit;++c){
+        if(!clones[c])continue;
+        rc=ifs_fs_host_read_bytes_v2(h,fr_offset(&g,clones[c]),payload,g.cluster_bytes);
+        if(rc!=IFS_FS_OK)goto fault;
+        rc=ifs_fs_host_write_bytes_v2(h,fr_offset(&g,c),payload,g.cluster_bytes);
+        if(rc!=IFS_FS_OK)goto fault;
+        rc=ifs_fs_host_read_bytes_v2(h,fr_offset(&g,c),readback,g.cluster_bytes);
+        if(rc!=IFS_FS_OK)goto fault;
+        if(memcmp(payload,readback,g.cluster_bytes)){rc=IFS_FS_IO_ERROR;goto fault;}
+        copied=1;
+    }
+    if(copied){rc=fj_flush(h);if(rc!=IFS_FS_OK)goto fault;}
+    /* Publish allocation corrections before matching directory records.
+     * Interrupted publication can leave recoverable orphan allocation.
+     * Existing payload, filenames and unselected metadata are preserved. */
     rc=fr_foreign_fat(h,&g,fat,after);if(rc!=IFS_FS_OK)goto fault;
     for(FrRepairEntry *q=p.patches;q;q=q->next){
         rc=fj_read(h,&g,q->sector,block);if(rc!=IFS_FS_OK)goto fault;
@@ -148,6 +192,10 @@ fault:
     common_session.mutation_fault=1;
 done:
     while(p.patches){FrRepairEntry *q=p.patches;p.patches=q->next;h->release(h->context,q);}
+    if(readback)h->release(h->context,readback);
+    if(payload)h->release(h->context,payload);
+    if(clones)h->release(h->context,clones);
+    if(seen)h->release(h->context,seen);
     if(owners)h->release(h->context,owners);
     if(after)h->release(h->context,after);
     if(fat)h->release(h->context,fat);
