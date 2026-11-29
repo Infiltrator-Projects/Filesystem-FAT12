@@ -303,6 +303,77 @@ static void fault_probe(void){
     void *v=mount_disk(&h);clean(v);OK(core->unmount(v));free(d.data);
 }
 
+
+/* The FAT classification is based on the number of data clusters, not the
+ * BPB's advisory string. Manufacture the media directly, without either
+ * provider's formatter, including the highest valid cluster numbers. */
+static void put16(uint8_t *p,uint32_t x){p[0]=(uint8_t)x;p[1]=(uint8_t)(x>>8);}
+static void put32(uint8_t *p,uint32_t x){put16(p,x);put16(p+2,x>>16);}
+static void set_entry(Disk *d,Geometry g,uint32_t c,uint32_t value){
+    for(uint32_t i=0;i<g.copies;i++){
+        uint8_t *p=d->data+g.fat+i*g.fat_len;
+        if(width==16)put16(p+2*c,value);
+        else{
+            p+=c+c/2;uint32_t old=le16(p);
+            put16(p,c&1?(old&15u)|(value<<4):(old&0xf000u)|value);
+        }
+    }
+}
+static Disk boundary_disk(unsigned clusters){
+    unsigned fats=(unsigned)(((uint64_t)(clusters+2)*width+4095)/4096);
+    unsigned sectors=1+2*fats+4+clusters;
+    Disk d=disk((size_t)sectors*512u,512);uint8_t *b=d.data;
+    b[0]=0xeb;b[1]=0x3c;b[2]=0x90;memcpy(b+3,"QAORACLE",8);
+    put16(b+11,512);b[13]=1;put16(b+14,1);b[16]=2;put16(b+17,64);
+    if(sectors<65536)put16(b+19,sectors);else put32(b+32,sectors);
+    b[21]=0xf8;put16(b+22,fats);put16(b+24,32);put16(b+26,64);
+    b[38]=0x29;put32(b+39,12345);memcpy(b+43,"NO NAME    ",11);
+    memcpy(b+54,width==12?"FAT12   ":"FAT16   ",8);b[510]=0x55;b[511]=0xaa;
+    for(unsigned i=0;i<2;i++){
+        uint8_t *p=b+(1+i*fats)*512u;p[0]=0xf8;p[1]=0xff;p[2]=0xff;if(width==16)p[3]=0xff;
+    }
+    Geometry g=geometry(&d);
+    set_entry(&d,g,2,clusters+1);set_entry(&d,g,clusters+1,width==12?0xfffu:0xffffu);
+    uint8_t *entry=b+g.root;memcpy(entry,"HIGH    BIN",11);entry[11]=0x20;
+    put16(entry+26,2);put32(entry+28,1024);
+    memset(b+g.data,0x67,512);memset(b+g.data+(uint64_t)(clusters-1)*512,0x9a,512);
+    return d;
+}
+static void boundary(void){
+    unsigned counts[2]={width==12?4083u:4085u,width==12?4084u:65524u};
+    for(unsigned i=0;i<2;i++){
+        Disk d=boundary_disk(counts[i]);IfsFsHostRuntimeV2 h=host(&d,1);
+        void *v=mount_disk(&h);uint8_t expected[1024];
+        memset(expected,0x67,512);memset(expected+512,0x9a,512);
+        payload(v,"/HIGH.BIN",expected,sizeof expected);clean(v);audit_allocation(v,&d);
+        OK(core->unmount(v));REQUIRE(!d.writes);free(d.data);
+    }
+}
+static void historic(void){
+    if(width!=12)return;
+    const unsigned layouts[][4]={{320,64,1,0xfe},{360,64,2,0xfc},{640,112,1,0xff},{720,112,2,0xfd}};
+    for(unsigned i=0;i<4;i++){
+        unsigned sectors=layouts[i][0],roots=layouts[i][1],fat=layouts[i][2],descriptor=layouts[i][3];
+        Disk d=disk((size_t)sectors*512u,512);
+        d.data[0]=0xeb;d.data[1]=0x3c;d.data[2]=0x90;d.data[97]=0x51;
+        for(unsigned k=0;k<2;k++){uint8_t *p=d.data+(1+k*fat)*512;p[0]=(uint8_t)descriptor;p[1]=p[2]=p[3]=0xff;p[4]=0x0f;}
+        uint8_t *root=d.data+(1+2*fat)*512;
+        memcpy(root,"VINTAGE BIN",11);root[11]=0x20;put16(root+26,2);put32(root+28,5);
+        memcpy(root+roots*32,"DOS1!",5);
+        uint8_t bootstrap[512];memcpy(bootstrap,d.data,512);
+        IfsFsHostRuntimeV2 h=host(&d,1);void *v=mount_disk(&h);
+        payload(v,"/VINTAGE.BIN",(const uint8_t *)"DOS1!",5);
+        OK(core->unmount(v));REQUIRE(!d.writes);
+        d.data[512]=0;h=host(&d,0);v=mount_disk(&h);
+        uint64_t n=0;OK(vol->check(v,0,&n));REQUIRE(n>0);OK(vol->repair(v,0,&n));REQUIRE(n>0);
+        OK(core->unmount(v));h=host(&d,1);v=mount_disk(&h);
+        payload(v,"/VINTAGE.BIN",(const uint8_t *)"DOS1!",5);clean(v);OK(core->unmount(v));
+        REQUIRE(!memcmp(bootstrap,d.data,512));
+        d.data[512]=0;d.data[(1+fat)*512]=0;
+        uint32_t variant=0;REQUIRE(core->probe(&h,&variant)!=IFS_FS_OK);free(d.data);
+    }
+}
+
 static Disk load_image(const char *path){
     FILE *f=fopen(path,"rb");REQUIRE(f);REQUIRE(!fseek(f,0,SEEK_END));long size=ftell(f);
     REQUIRE(size>0 && !fseek(f,0,SEEK_SET));Disk d=disk((size_t)size,512);
@@ -335,7 +406,7 @@ int main(int argc,char **argv){
     else{
         lifecycle(512,width==12?1474560u:16777216u);
         lifecycle(4096,width==12?8388608u:67108864u);
-        model();recovery();multivolume();maintenance();fault_probe();
+        model();recovery();multivolume();maintenance();fault_probe();boundary();historic();
     }
     REQUIRE(!dlclose(lib));printf("FAT%u independent qualification PASS\n",width);return 0;
 }
