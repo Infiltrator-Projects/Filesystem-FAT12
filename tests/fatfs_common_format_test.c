@@ -104,7 +104,9 @@ static int relocation_regression(const IfsFsModuleApiV2 *api,IfsFsHostRuntimeV2 
     for(unsigned pass=0u;pass<4u;++pass){
         RELOC_CHECK(vol->format(io,12u,NULL,0u)==IFS_FS_OK);
         uint8_t foreign_boot[512];
-        if(pass==3u){
+        RELOC_CHECK(pread(disk->fd,foreign_boot,512u,0)==512);
+        const int journaled=!memcmp(foreign_boot+3,"IFSJFAT1",8u);
+        if(pass==3u && journaled){
             /* An ordinary FAT volume may reserve more than one sector.
              * Remove the private OEM marker and erase the journal area.
              * The provider must not recreate either during relocation. */
@@ -154,7 +156,7 @@ static int relocation_regression(const IfsFsModuleApiV2 *api,IfsFsHostRuntimeV2 
         RELOC_CHECK(fs->unmount(session)==IFS_FS_OK);session=NULL;
         RELOC_CHECK(fs->mount(io,&session,&info)==IFS_FS_OK);
         RELOC_CHECK(defrag->plan(session,"/",pass?10u:0u,&plan)==IFS_FS_OK && plan);
-        if(pass==2u){
+        if(pass==2u && journaled){
             disk->fail_flush=disk->flushes+5u;
             RELOC_CHECK(defrag->execute(session,plan,&moved)!=IFS_FS_OK);
             disk->fail_flush=0u;
@@ -181,7 +183,7 @@ static int relocation_regression(const IfsFsModuleApiV2 *api,IfsFsHostRuntimeV2 
         if(pass==3u){
             RELOC_CHECK(!memcmp(boot,foreign_boot,512u));
             uint8_t blank[512]={0},sector_data[512];
-            for(unsigned n=1;n<64u;++n){
+            for(unsigned n=1;n<read16(foreign_boot+14);++n){
                 RELOC_CHECK(pread(disk->fd,sector_data,512u,(off_t)n*512u)==512);
                 RELOC_CHECK(!memcmp(sector_data,blank,512u));
             }
@@ -223,7 +225,8 @@ cleanup:
 
 int main(int argc,char **argv)
 {
-    if(argc!=4)return fail("usage: module regular-file-image sector-bytes");
+    const int floppy_only=argc==5 && strcmp(argv[4],"--floppy-only")==0;
+    if(argc!=4 && !floppy_only)return fail("usage: module regular-file-image sector-bytes");
     Disk disk={0};
     disk.fd=open(argv[2],O_RDWR|O_CLOEXEC|O_NOFOLLOW);
     struct stat st={0};
@@ -270,6 +273,44 @@ int main(int argc,char **argv)
     io.flush=flush;
     io.allocate=allocate_at;
     io.release=release_at;
+    if(floppy_only){
+        static const struct {uint32_t sectors,root,spc,fat,media,heads,spt;} cases[]={
+            {320,64,1,1,0xfe,1,8},{360,64,1,2,0xfc,1,9},
+            {640,112,2,1,0xff,2,8},{720,112,2,2,0xfd,2,9},
+            {1440,112,2,3,0xf9,2,9},{2400,224,1,7,0xf9,2,15},
+            {2880,224,1,9,0xf0,2,18},{5760,240,2,9,0xf0,2,36}
+        };
+        unsigned k=0;
+        for(;k<sizeof cases/sizeof cases[0] && disk.bytes!=(uint64_t)cases[k].sectors*512u;++k){}
+        if(k==sizeof cases/sizeof cases[0])return fail("unknown floppy fixture");
+        unsigned char boot[512],fat[512];
+        uint32_t variant=0;void *session=NULL;uint64_t errors=UINT64_MAX;
+        IfsFsVolumeInfoV2 info={.structure_bytes=sizeof(info)};
+        if(vol->format(&io,12u,"FLOPPY",0u)!=IFS_FS_OK ||
+           pread(disk.fd,boot,512u,0)!=512 ||
+           read16(boot+11)!=512u || boot[13]!=cases[k].spc ||
+           read16(boot+14)!=1u || boot[16]!=2u ||
+           read16(boot+17)!=cases[k].root || read16(boot+19)!=cases[k].sectors ||
+           boot[21]!=cases[k].media || read16(boot+22)!=cases[k].fat ||
+           read16(boot+24)!=cases[k].spt || read16(boot+26)!=cases[k].heads ||
+           read32(boot+28)!=0u || boot[36]!=0u ||
+           memcmp(boot+54,"FAT12   ",8u) || !memcmp(boot+3,"IFSJFAT1",8u))
+            return fail("noncanonical floppy BPB");
+        for(unsigned n=0;n<2u;++n){
+            if(pread(disk.fd,fat,512u,(off_t)(1u+n*cases[k].fat)*512u)!=512 ||
+               fat[0]!=cases[k].media || fat[1]!=0xffu || fat[2]!=0xffu)
+                return fail("floppy FAT reserved media entries");
+        }
+        char data=0;
+        if(fs->probe(&io,&variant)!=IFS_FS_OK || variant!=12u ||
+           fs->mount(&io,&session,&info)!=IFS_FS_OK ||
+           fs->create(session,"/FLOPPY.TXT",IFS_FS_ENTRY_FILE)!=IFS_FS_OK ||
+           fs->write(session,"/FLOPPY.TXT",0u,"x",1u)!=IFS_FS_OK ||
+           fs->read(session,"/FLOPPY.TXT",0u,&data,1u)!=IFS_FS_OK || data!='x' ||
+           vol->check(session,0u,&errors)!=IFS_FS_OK || errors ||
+           fs->unmount(session)!=IFS_FS_OK)return fail("floppy filesystem roundtrip");
+        close(disk.fd);dlclose(library);puts("FAT12-CANONICAL-FLOPPY-PASS");return 0;
+    }
     uint32_t variant=UINT32_MAX;
     IfsFsHostRuntimeV2 invalid_host=io;
     invalid_host.abi_version=1u;

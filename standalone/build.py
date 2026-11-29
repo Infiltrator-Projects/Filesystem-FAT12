@@ -132,11 +132,16 @@ def test(module):
          "-Wall", "-Wextra", "-Werror", "-I", ROOT / "src/infiltratr-common/include",
          ROOT / "tests/fatfs_common_format_test.c", "-ldl", "-o", format_exe])
     with tempfile.TemporaryDirectory(prefix=f"fat{WIDTH}-common-media-") as temp:
-        for size in (1440 * 1024, 255 * 1024 * 1024):
+        for size in (1440 * 1024, 2 * 1024 * 1024, 255 * 1024 * 1024):
             image = Path(temp) / f"fat12-{size}.img"
             with image.open("wb") as target:
                 target.truncate(size)
             run([format_exe, module, image, "512"])
+        for kib in (160, 180, 320, 360, 720, 1200, 1440, 2880):
+            image = Path(temp) / f"floppy-{kib}.img"
+            with image.open("wb") as target:
+                target.truncate(kib * 1024)
+            run([format_exe, module, image, "512", "--floppy-only"])
 
 
 def main():

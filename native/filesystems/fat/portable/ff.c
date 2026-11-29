@@ -6196,6 +6196,7 @@ FRESULT f_mkfs (
 	static const WORD cst32[] = {1, 2, 4, 8, 16, 32, 0};	/* Cluster size boundary for FAT32 volume (128K sector unit) */
 	static const MKFS_PARM defopt = {FM_ANY, 0, 0, 0, 0};	/* Default parameter */
 	BYTE fsopt, fsty, sys, pdrv, ipart;
+	BYTE floppy_media=0,floppy_heads=0,floppy_spt=0,floppy_fat=0;
 	BYTE *buf;
 	BYTE *pte;
 	WORD ss;	/* Sector size */
@@ -6304,6 +6305,25 @@ FRESULT f_mkfs (
 	}
 	if (sz_vol < MIN_VOLUME) LEAVE_MKFS(FR_MKFS_ABORTED);	/* Check if volume size is not too small */
 
+	/* Standard IBM PC floppy layouts (Microsoft KB Q75131). A floppy-sized
+	 * superfloppy is formatted using its canonical BPB, not hard-disk CHS,
+	 * 512 root entries, or a private reserved journal. */
+	if (ss==512 && b_vol==0 && (fsopt&FM_SFD) && (fsopt&FM_FAT)) {
+		static const struct {WORD sectors,roots; BYTE au,fatsz,media,heads,spt;} profiles[]={
+			{320,64,1,1,0xFE,1,8}, {360,64,1,2,0xFC,1,9},
+			{640,112,2,1,0xFF,2,8}, {720,112,2,2,0xFD,2,9},
+			{1440,112,2,3,0xF9,2,9}, {2400,224,1,7,0xF9,2,15},
+			{2880,224,1,9,0xF0,2,18}, {5760,240,2,9,0xF0,2,36}
+		};
+		for (UINT pi=0;pi<sizeof profiles/sizeof profiles[0];++pi) {
+			if (profiles[pi].sectors!=sz_vol) continue;
+			if (sz_au && sz_au!=profiles[pi].au) LEAVE_MKFS(FR_MKFS_ABORTED);
+			sz_au=profiles[pi].au;n_root=profiles[pi].roots;n_fat=2;sz_blk=1;
+			floppy_fat=profiles[pi].fatsz;floppy_media=profiles[pi].media;
+			floppy_heads=profiles[pi].heads;floppy_spt=profiles[pi].spt;
+			break;
+		}
+	}
 	/* Now start to create an FAT volume at b_vol and sz_vol */
 
 	do {	/* Pre-determine the FAT type */
@@ -6518,7 +6538,8 @@ FRESULT f_mkfs (
 				sz_fat = (n + ss - 1) / ss;		/* FAT size [sector] */
 				sz_rsv = 1;						/* Number of reserved sectors */
 #if defined(IFS_FATFS_ONLY) && IFS_FATFS_ONLY == 12
-				if (fsty == FS_FAT12) sz_rsv = 64; /* Provider-owned native redo journal */
+				if (fsty == FS_FAT12 && !floppy_media) sz_rsv = 64; /* Provider-owned native redo journal */
+				if (floppy_media) sz_fat=floppy_fat;
 #endif
 				sz_dir = (DWORD)n_root * SZDIRE / ss;	/* Root directory size [sector] */
 			}
@@ -6576,7 +6597,7 @@ FRESULT f_mkfs (
 		memset(buf, 0, ss);
 		memcpy(buf + BS_JmpBoot, "\xEB\xFE\x90" "MSDOS5.0", 11);	/* Boot jump code (x86), OEM name */
 #if defined(IFS_FATFS_ONLY) && IFS_FATFS_ONLY == 12
-		if (fsty == FS_FAT12) memcpy(buf + 3, "IFSJFAT1", 8);
+		if (fsty == FS_FAT12 && !floppy_media) memcpy(buf + 3, "IFSJFAT1", 8);
 #endif
 		st_16(buf + BPB_BytsPerSec, ss);				/* Sector size [byte] */
 		buf[BPB_SecPerClus] = (BYTE)pau;				/* Cluster size [sector] */
@@ -6588,9 +6609,9 @@ FRESULT f_mkfs (
 		} else {
 			st_32(buf + BPB_TotSec32, (DWORD)sz_vol);	/* Volume size in 32-bit LBA */
 		}
-		buf[BPB_Media] = 0xF8;							/* Media descriptor byte */
-		st_16(buf + BPB_SecPerTrk, 63);					/* Number of sectors per track (for int13) */
-		st_16(buf + BPB_NumHeads, 255);					/* Number of heads (for int13) */
+		buf[BPB_Media] = floppy_media?floppy_media:0xF8;							/* Media descriptor byte */
+		st_16(buf + BPB_SecPerTrk, floppy_media?floppy_spt:63);					/* Number of sectors per track (for int13) */
+		st_16(buf + BPB_NumHeads, floppy_media?floppy_heads:255);					/* Number of heads (for int13) */
 		st_32(buf + BPB_HiddSec, (DWORD)b_vol);			/* Volume offset in the physical drive [sector] */
 		if (fsty == FS_FAT32) {
 			st_32(buf + BS_VolID32, vsn);				/* VSN */
@@ -6604,9 +6625,9 @@ FRESULT f_mkfs (
 		} else {
 			st_32(buf + BS_VolID, vsn);					/* VSN */
 			st_16(buf + BPB_FATSz16, (WORD)sz_fat);		/* FAT size [sector] */
-			buf[BS_DrvNum] = 0x80;						/* Drive number (for int13) */
+			buf[BS_DrvNum] = floppy_media?0:0x80;						/* Drive number (for int13) */
 			buf[BS_BootSig] = 0x29;						/* Extended boot signature */
-			memcpy(buf + BS_VolLab, "NO NAME    " "FAT     ", 19);	/* Volume label, FAT signature */
+			memcpy(buf + BS_VolLab, fsty==FS_FAT12?"NO NAME    FAT12   ":"NO NAME    FAT16   ", 19);	/* Volume label, FAT signature */
 		}
 		st_16(buf + BS_55AA, 0xAA55);					/* Signature (offset is fixed here regardless of sector size) */
 		if (disk_write(pdrv, buf, b_vol, 1) != RES_OK) LEAVE_MKFS(FR_DISK_ERR);	/* Write it to the VBR sector */
@@ -6633,7 +6654,7 @@ FRESULT f_mkfs (
 				st_32(buf + 4, 0xFFFFFFFF);	/* FAT[1] */
 				st_32(buf + 8, 0x0FFFFFFF);	/* FAT[2] (root directory at cluster# 2) */
 			} else {
-				st_32(buf + 0, (fsty == FS_FAT12) ? 0xFFFFF8 : 0xFFFFFFF8);	/* FAT[0] and FAT[1] */
+				st_32(buf + 0, (fsty == FS_FAT12 ? 0xFFFF00u : 0xFFFFFF00u) | (floppy_media?floppy_media:0xF8u));	/* FAT[0] and FAT[1] */
 			}
 			nsect = sz_fat;		/* Number of FAT sectors */
 			do {	/* Fill FAT sectors */
