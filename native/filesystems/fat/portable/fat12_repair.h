@@ -272,4 +272,78 @@ static int guarded_fr_scrub(void *context,uint32_t flags,uint64_t *errors)
     if(!v2_enter_operation())return IFS_FS_BUSY;
     return v2_leave_operation(fr_scrub(context,flags,errors));
 }
+/* Offline retirement is an explicit Common V2 media operation.
+ * Prove namespace ownership using a read-only internal mount, then
+ * retire only free clusters (or already retired clusters). Refuse
+ * allocated data, metadata, and an active mount; no implicit relocation
+ * or destruction of live file contents is permitted. */
+static int fr_retire(const IfsFsMediaTargetV2 *target,uint64_t at,uint64_t length)
+{
+    if(!target || !ifs_fs_host_v2_valid(target->host) || !length)return IFS_FS_INVALID;
+    if(target->variant && target->variant!=12u)return IFS_FS_UNSUPPORTED;
+    if(common_session.mounted || bound || selected)return IFS_FS_BUSY;
+    const IfsFsHostRuntimeV2 *h=target->host;
+    if((h->capabilities&IFS_FS_HOST_READ_ONLY) ||
+       !(h->capabilities&IFS_FS_HOST_EXCLUSIVE) || !h->write_at || !h->flush)
+        return IFS_FS_ACCESS;
+    IfsClassicFatVolume g;
+    int rc=fr_geometry(h,&g);if(rc!=IFS_FS_OK)return rc;
+    if(!fj_writable(h,&g))return IFS_FS_ACCESS;
+    const uint64_t end=g.data_offset+(uint64_t)g.cluster_count*g.cluster_bytes;
+    if(at<g.data_offset || at>end || length>end-at ||
+       at%h->physical_sector_bytes || length%h->physical_sector_bytes)return IFS_FS_INVALID;
+    IfsFsHostRuntimeV2 ro={0};
+    size_t copy=h->structure_bytes<sizeof ro?h->structure_bytes:sizeof ro;
+    memcpy(&ro,h,copy);ro.structure_bytes=(uint32_t)copy;
+    ro.capabilities&=~(IFS_FS_HOST_EXCLUSIVE|IFS_FS_HOST_DURABLE|IFS_FS_HOST_DISCARD);
+    ro.capabilities|=IFS_FS_HOST_READ_ONLY;
+    ro.write_at=NULL;ro.flush=NULL;ro.discard=NULL;
+    IfsFsVolumeInfoV2 info={.structure_bytes=sizeof info};void *v=NULL;
+    rc=common_mount(&ro,&v,&info);if(rc!=IFS_FS_OK)return rc;
+    uint64_t errors=0;
+    rc=common_v2_check(v,0u,&errors);
+    int closed=common_unmount(v);
+    if(rc!=IFS_FS_OK)return rc;
+    if(closed!=IFS_FS_OK)return closed;
+    if(errors)return IFS_FS_CORRUPT;
+    uint32_t bytes=(uint32_t)g.sectors_per_fat*g.bytes_per_sector;
+    uint8_t *fat=h->allocate(h->context,bytes),*after=h->allocate(h->context,bytes);
+    rc=IFS_FS_NO_MEMORY;
+    if(!fat || !after)goto done;
+    rc=ifs_fs_host_read_bytes_v2(h,g.fat_offset,fat,bytes);if(rc!=IFS_FS_OK)goto done;
+    memcpy(after,fat,bytes);
+    uint32_t first=2u+(uint32_t)((at-g.data_offset)/g.cluster_bytes);
+    uint32_t last=2u+(uint32_t)((at+length-1u-g.data_offset)/g.cluster_bytes);
+    uint32_t changed=0u;
+    for(uint32_t c=first;c<=last;++c){
+        if(fr_cancel(h)){rc=IFS_FS_BUSY;goto done;}
+        uint32_t next=fr_entry(fat,c);
+        if(c>=0xff0u || (next && next!=0xff7u)){rc=IFS_FS_ACCESS;goto done;}
+        if(!next){fr_set(after,c,0xff7u);++changed;}
+    }
+    if(!changed){rc=IFS_FS_OK;goto done;}
+    if(fr_cancel(h)){rc=IFS_FS_BUSY;goto done;}
+    rc=fr_foreign_fat(h,&g,fat,after);if(rc!=IFS_FS_OK)goto fault;
+    /* Revalidate using the production namespace checker; bad markers
+     * must be excluded from available capacity and every mirror agree. */
+    v=NULL;
+    rc=common_mount(&ro,&v,&info);if(rc!=IFS_FS_OK)goto fault;
+    errors=0u;rc=common_v2_check(v,0u,&errors);closed=common_unmount(v);
+    if(rc!=IFS_FS_OK || errors || closed!=IFS_FS_OK){
+        if(rc==IFS_FS_OK)rc=errors?IFS_FS_CORRUPT:closed;
+        goto fault;
+    }
+    rc=IFS_FS_OK;goto done;
+fault:
+    /* No success is reported after a partial allocation update. */
+done:
+    if(after)h->release(h->context,after);
+    if(fat)h->release(h->context,fat);
+    return rc;
+}
+static int guarded_fr_retire(const IfsFsMediaTargetV2 *target,uint64_t at,uint64_t length)
+{
+    if(!v2_enter_operation())return IFS_FS_BUSY;
+    return v2_leave_operation(fr_retire(target,at,length));
+}
 #endif

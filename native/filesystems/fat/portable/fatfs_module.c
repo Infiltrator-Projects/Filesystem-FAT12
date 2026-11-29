@@ -9,6 +9,7 @@
 #include "diskio.h"
 #include "classic_fat_module.h"
 #include "infiltratr/filesystem_module_v2.h"
+#include "infiltratr/filesystem_media_v2.h"
 #include <string.h>
 #include <stdatomic.h>
 #include "fat12_journal.h"
@@ -1256,8 +1257,9 @@ __attribute__((used,section(".ifsmeta")))
 static const char common_v2_identity[]="IFS-MODULE:fat12:common2";
 static int guarded_fr_trim(void *context,uint64_t at,uint64_t length);
 static int guarded_fr_scrub(void *context,uint32_t flags,uint64_t *errors);
-static const IfsFsVolumeOpsV2 common_v2_volume={
-    .header={IFS_FS_GROUP_ABI_V2,sizeof(IfsFsVolumeOpsV2),
+static int guarded_fr_retire(const IfsFsMediaTargetV2 *target,uint64_t at,uint64_t length);
+static const IfsFsVolumeMediaOpsV2 common_v2_volume={
+    .volume={.header={IFS_FS_GROUP_ABI_V2,sizeof(IfsFsVolumeMediaOpsV2),
              IFS_FS_GROUP_VOLUME,0u,
              IFS_FS_VOLUME_QUERY|IFS_FS_VOLUME_LABEL_GET|IFS_FS_VOLUME_LABEL_SET|IFS_FS_VOLUME_SYNC|IFS_FS_VOLUME_CHECK|
              IFS_FS_VOLUME_REPAIR|IFS_FS_VOLUME_SCRUB|IFS_FS_VOLUME_TRIM|IFS_FS_VOLUME_FORMAT},
@@ -1267,7 +1269,9 @@ static const IfsFsVolumeOpsV2 common_v2_volume={
     .check=guarded_common_v2_check,
     .repair=guarded_common_v2_repair,
     .scrub=guarded_fr_scrub,.trim=guarded_fr_trim,
-    .format=guarded_common_format
+    .format=guarded_common_format},
+    .media_abi=IFS_FS_GROUP_ABI_V2,.media_capabilities=IFS_FS_MEDIA_RETIRE,
+    .retire=guarded_fr_retire
 };
 /* One native FAT12 CORE engine implements both the on-media file namespace
  * and mounted volume lifetime. There is no historic ABI pointer or fallback. */
@@ -1710,7 +1714,7 @@ static const IfsFsGroupHeaderV2 *common_v2_query(
     if (id==IFS_FS_GROUP_HANDLES) return &fat_handles_ops.header;
     if (id==IFS_FS_GROUP_METADATA) return &fat_metadata_ops.header;
     if (id==IFS_FS_GROUP_CORE) return &common_v2_core.header;
-    if (id==IFS_FS_GROUP_VOLUME) return &common_v2_volume.header;
+    if (id==IFS_FS_GROUP_VOLUME) return &common_v2_volume.volume.header;
     if (id==IFS_FS_GROUP_DEFRAG) return &common_v2_defrag.header;
     if(id==IFS_FS_GROUP_ALLOCATION)return &common_allocation.header;
     if(id==IFS_FS_GROUP_FORMAT_PROFILE)return &format_profile_ops.header;

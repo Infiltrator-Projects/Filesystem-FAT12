@@ -4,6 +4,7 @@
  */
 #define _POSIX_C_SOURCE 200809L
 #include "infiltratr/filesystem_module_v2.h"
+#include "infiltratr/filesystem_media_v2.h"
 #include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -563,6 +564,26 @@ static int trim_regression(const IfsFsModuleApiV2 *api,IfsFsHostRuntimeV2 *io,Di
        disk->discarded_bytes!=info.block_bytes)goto done;
     char value=0;
     if(fs->read(v,"/USED.BIN",0u,&value,1u)!=IFS_FS_OK || value!='x')goto done;
+    const IfsFsVolumeMediaOpsV2 *media=ifs_fs_volume_media_v2(api);
+    IfsFsMediaTargetV2 target={.host=&selected,.variant=12u};
+    uint32_t unit=info.block_bytes;
+    if(!media || !(media->media_capabilities&IFS_FS_MEDIA_RETIRE) ||
+       media->retire(&target,free_at,unit)!=IFS_FS_BUSY ||
+       fs->unmount(v)!=IFS_FS_OK)goto done;
+    v=NULL;
+    unsigned writes=disk->writes;
+    if(media->retire(&target,0u,unit)!=IFS_FS_INVALID ||
+       media->retire(&target,extent[0].physical_offset,unit)!=IFS_FS_ACCESS ||
+       disk->writes!=writes ||
+       media->retire(&target,free_at,unit)!=IFS_FS_OK)goto done;
+    writes=disk->writes;
+    if(media->retire(&target,free_at,unit)!=IFS_FS_OK || disk->writes!=writes ||
+       fs->mount(&selected,&v,&info)!=IFS_FS_OK ||
+       vol->trim(v,free_at,unit)!=IFS_FS_ACCESS)goto done;
+    nr=0;
+    if(allocation->map(v,free_at,ranges,64u,&nr)!=IFS_FS_OK || !nr ||
+       ranges[0].physical_offset!=free_at || ranges[0].state!=IFS_FS_SPACE_RESERVED ||
+       ranges[0].length<unit || fs->read(v,"/USED.BIN",0u,&value,1u)!=IFS_FS_OK || value!='x')goto done;
     rc=0;
 done:
     if(v && fs->unmount(v)!=IFS_FS_OK)rc=1;
