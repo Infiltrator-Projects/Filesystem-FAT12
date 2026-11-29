@@ -255,6 +255,9 @@ int main(void)
     memcpy(root,"UPPER      ",11u);root[11]=0x10u;root[26]=0xf0u;root[27]=0x0fu;
     memcpy(root+32u,"UPPER   BIN",11u);root[43]=0x20u;root[58]=0xf4u;root[59]=0x0fu;
     root[61]=4u;
+    unsigned char *upper=media+(27u+0xff0u-2u)*SECTOR;
+    memcpy(upper,".          ",11);upper[11]=0x10;upper[26]=0xf0;upper[27]=0x0f;
+    memcpy(upper+32,"..         ",11);upper[43]=0x10;
     memset(media+(27u+0xff4u-2u)*SECTOR,0x31,SECTOR);
     memset(media+(27u+0xff5u-2u)*SECTOR,0x72,SECTOR);
     CHECK(core->probe(&host,&variant)==IFS_FS_OK && variant==12u);

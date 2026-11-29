@@ -179,8 +179,8 @@ static int fr_plan(void *context,const char *path,uint32_t policy,void **out)
     const IfsFsHostRuntimeV2 *h=&common_session.host;
     IfsClassicFatVolume g;
     int rc=fr_geometry(h,&g);if(rc!=IFS_FS_OK)return rc;
-    uint32_t errors=0u;
-    rc=common_check(context,&errors);if(rc!=IFS_FS_OK)return rc;
+    uint64_t errors=0u;
+    rc=common_v2_check(context,0u,&errors);if(rc!=IFS_FS_OK)return rc;
     if(errors)return IFS_FS_CORRUPT;
     uint32_t identity=0u;
     if(common_session.journal_present){
@@ -484,8 +484,8 @@ static int fr_verify(void *context,void *token)
     if(!p || p->executed!=1)return IFS_FS_INVALID;
     const IfsFsHostRuntimeV2 *h=&common_session.host;
     const IfsClassicFatVolume *g=&p->geometry;
-    uint32_t errors=0u;
-    int rc=common_check(context,&errors);if(rc!=IFS_FS_OK)return rc;
+    uint64_t errors=0u;
+    int rc=common_v2_check(context,0u,&errors);if(rc!=IFS_FS_OK)return rc;
     if(errors)return IFS_FS_CORRUPT;
     uint8_t *fat=h->allocate(h->context,(size_t)g->sectors_per_fat*g->bytes_per_sector);
     uint8_t *data=h->allocate(h->context,g->cluster_bytes);
@@ -627,7 +627,7 @@ static int fr_recover_foreign(void *context,const IfsClassicFatVolume *g,uint64_
         FRESULT fr=f_ifs_link_orphan(lost[n].path,lost[n].first,lost[n].bytes);
         if(fr!=FR_OK){common_session.mutation_fault=1;rc=fat_status(fr);goto done;}
     }
-    uint32_t errors=0u;rc=common_check(context,&errors);
+    uint64_t errors=0u;rc=common_v2_check(context,0u,&errors);
     if(rc==IFS_FS_OK && errors)rc=IFS_FS_CORRUPT;
     if(rc==IFS_FS_OK)*repaired=count;
 done:
@@ -653,7 +653,7 @@ static int fr_recover(void *context,uint32_t flags,uint64_t *repaired)
     rc=fj_identity(&common_session.host,&g,&identity);if(rc!=IFS_FS_OK)return rc;
     rc=fj_select(&common_session.host,&g,identity,header);if(rc!=IFS_FS_OK)return rc;
     if(fj_u32(header+12))return IFS_FS_CORRUPT;
-    uint32_t errors=0u;rc=common_check(context,&errors);
+    uint64_t errors=0u;rc=common_v2_check(context,0u,&errors);
     if(rc!=IFS_FS_OK || errors)return rc!=IFS_FS_OK?rc:IFS_FS_CORRUPT;
     *repaired=common_session.mount_recovered;common_session.mount_recovered=0u;
     return IFS_FS_OK;

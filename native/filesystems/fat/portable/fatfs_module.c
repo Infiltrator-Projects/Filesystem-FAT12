@@ -1085,6 +1085,7 @@ static int guarded_common_truncate(void *context, const char *path, uint64_t len
 
 
 
+#include "fat_namespace.h"
 static int common_check(void *context,uint32_t *errors)
 {
     IfsClassicFatIo io;
@@ -1171,8 +1172,9 @@ static int common_v2_check(void *volume, uint32_t flags, uint64_t *errors)
     if (!errors) return IFS_FS_INVALID;
     if (flags) return IFS_FS_UNSUPPORTED;
     status = common_check(volume, &count);
-    if (status == IFS_FS_OK) *errors = count;
-    return status;
+    if(status!=IFS_FS_OK)return status;
+    *errors=count;
+    return count?IFS_FS_OK:ns_scan(volume,0,errors);
 }
 static int guarded_common_v2_check(void *volume, uint32_t flags, uint64_t *errors)
 {
@@ -1201,6 +1203,12 @@ static int guarded_common_v2_repair(void *volume, uint32_t flags, uint64_t *repa
     if(!flags && repaired && common_session_valid(volume) && common_writable() &&
        (rc==IFS_FS_CORRUPT || rc==IFS_FS_UNSUPPORTED))
         rc=fr_repair_chains(volume,repaired);
+    if(rc==IFS_FS_OK && !flags && repaired){
+        uint64_t fixed=0,remaining=0;
+        rc=ns_scan(volume,1,&fixed);
+        if(rc==IFS_FS_OK){*repaired+=fixed;rc=common_v2_check(volume,0,&remaining);}
+        if(rc==IFS_FS_OK && remaining)rc=IFS_FS_CORRUPT;
+    }
     return v2_leave_operation(rc);
 }
 
