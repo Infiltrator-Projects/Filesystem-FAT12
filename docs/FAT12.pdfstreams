@@ -14,7 +14,7 @@ BT /F2 22 Tf 43 784 Td (FAT12 - technical reference) Tj ET
 0.08 0.14 0.20 rg BT /F1 11 Tf 43 567 Td (10. Implementation and qualification boundary) Tj ET
 0.08 0.14 0.20 rg BT /F1 11 Tf 43 551 Td (11. Historical patents and sources) Tj ET
 0.08 0.14 0.20 rg BT /F1 11 Tf 43 535 Td (12. Version 1.0.0 - native qualification) Tj ET
-0.2 0.3 0.4 rg BT /F1 9 Tf 43 32 Td (Version 1.0.0 | FAT12 | 1 / 13) Tj ET
+0.2 0.3 0.4 rg BT /F1 9 Tf 43 32 Td (Version 1.0.1 | FAT12 | 1 / 13) Tj ET
 
 %%Page
 0.06 0.15 0.23 rg 0 768 595 74 re f
@@ -34,7 +34,7 @@ BT /F2 22 Tf 43 784 Td (FAT12 - technical reference) Tj ET
 0.08 0.14 0.20 rg BT /F3 10 Tf 43 556 Td (1.x disks without a BPB need explicit geometry; do not accept them by label alone.) Tj ET
 0.08 0.14 0.20 rg BT /F3 10 Tf 43 542 Td (The early 8-bit and 16-byte-directory layouts are separate historical profiles, not) Tj ET
 0.08 0.14 0.20 rg BT /F3 10 Tf 43 528 Td (silently supported by a modern FAT12 decoder.) Tj ET
-0.2 0.3 0.4 rg BT /F1 9 Tf 43 32 Td (Version 1.0.0 | FAT12 | 2 / 13) Tj ET
+0.2 0.3 0.4 rg BT /F1 9 Tf 43 32 Td (Version 1.0.1 | FAT12 | 2 / 13) Tj ET
 
 %%Page
 0.06 0.15 0.23 rg 0 768 595 74 re f
@@ -53,7 +53,7 @@ BT /F2 22 Tf 43 784 Td (FAT12 - technical reference) Tj ET
 0.08 0.14 0.20 rg BT /F3 10 Tf 43 580 Td (need separately validated profile decoding; do not guess. OEM larger logical) Tj ET
 0.08 0.14 0.20 rg BT /F3 10 Tf 43 566 Td (sectors and partition types 0x08, 0x11, 0x14, 0x24, 0x56, 0xE5 and 0xF2 are) Tj ET
 0.08 0.14 0.20 rg BT /F3 10 Tf 43 552 Td (historical conventions, not unique format identifiers.) Tj ET
-0.2 0.3 0.4 rg BT /F1 9 Tf 43 32 Td (Version 1.0.0 | FAT12 | 3 / 13) Tj ET
+0.2 0.3 0.4 rg BT /F1 9 Tf 43 32 Td (Version 1.0.1 | FAT12 | 3 / 13) Tj ET
 
 %%Page
 0.06 0.15 0.23 rg 0 768 595 74 re f
@@ -81,7 +81,7 @@ BT /F2 22 Tf 43 784 Td (FAT12 - technical reference) Tj ET
 0.08 0.14 0.20 rg BT /F3 10 Tf 43 436 Td (Entries 2=0x345 and 3=0xABC occupy bytes 45 C3 AB at offsets 3..5. Replacing) Tj ET
 0.08 0.14 0.20 rg BT /F3 10 Tf 43 422 Td (entry 2 with 0x789 changes those bytes to 89 C7 AB, preserving the neighbouring) Tj ET
 0.08 0.14 0.20 rg BT /F3 10 Tf 43 408 Td (entry. Reject cluster 1 and out-of-geometry links.) Tj ET
-0.2 0.3 0.4 rg BT /F1 9 Tf 43 32 Td (Version 1.0.0 | FAT12 | 4 / 13) Tj ET
+0.2 0.3 0.4 rg BT /F1 9 Tf 43 32 Td (Version 1.0.1 | FAT12 | 4 / 13) Tj ET
 
 %%Page
 0.06 0.15 0.23 rg 0 768 595 74 re f
@@ -98,7 +98,7 @@ BT /F2 22 Tf 43 784 Td (FAT12 - technical reference) Tj ET
 0.08 0.14 0.20 rg BT /F3 10 Tf 43 608 Td (at directory offset 0x14 as FAT32 high cluster bits. Root entries are fixed at) Tj ET
 0.08 0.14 0.20 rg BT /F3 10 Tf 43 594 Td (format time; the following section derives the root region size. Validate FAT) Tj ET
 0.08 0.14 0.20 rg BT /F3 10 Tf 43 580 Td (copies before reading/writing.) Tj ET
-0.2 0.3 0.4 rg BT /F1 9 Tf 43 32 Td (Version 1.0.0 | FAT12 | 5 / 13) Tj ET
+0.2 0.3 0.4 rg BT /F1 9 Tf 43 32 Td (Version 1.0.1 | FAT12 | 5 / 13) Tj ET
 
 %%Page
 0.06 0.15 0.23 rg 0 768 595 74 re f
@@ -135,7 +135,7 @@ BT /F2 22 Tf 43 784 Td (FAT12 - technical reference) Tj ET
 0.08 0.14 0.20 rg BT /F3 10 Tf 43 310 Td (has floor\(9*512*2/3\)=3072 packed entries, so capacity exceeds the 2847 data) Tj ET
 0.08 0.14 0.20 rg BT /F3 10 Tf 43 296 Td (clusters plus two reserved entries. The unused tail cannot be allocated. For a) Tj ET
 0.08 0.14 0.20 rg BT /F3 10 Tf 43 282 Td (disk with no BPB, an explicit proven historical geometry is required.) Tj ET
-0.2 0.3 0.4 rg BT /F1 9 Tf 43 32 Td (Version 1.0.0 | FAT12 | 6 / 13) Tj ET
+0.2 0.3 0.4 rg BT /F1 9 Tf 43 32 Td (Version 1.0.1 | FAT12 | 6 / 13) Tj ET
 
 %%Page
 0.06 0.15 0.23 rg 0 768 595 74 re f
@@ -160,7 +160,7 @@ BT /F2 22 Tf 43 784 Td (FAT12 - technical reference) Tj ET
 0.08 0.14 0.20 rg BT /F3 10 Tf 43 496 Td (granularity one day; modification 2s; create increments 10ms where supported. No) Tj ET
 0.08 0.14 0.20 rg BT /F3 10 Tf 43 482 Td (stored timezone in classic FAT. Preserve unknown/reserved fields as applicable to) Tj ET
 0.08 0.14 0.20 rg BT /F3 10 Tf 43 468 Td (explicit profiles.) Tj ET
-0.2 0.3 0.4 rg BT /F1 9 Tf 43 32 Td (Version 1.0.0 | FAT12 | 7 / 13) Tj ET
+0.2 0.3 0.4 rg BT /F1 9 Tf 43 32 Td (Version 1.0.1 | FAT12 | 7 / 13) Tj ET
 
 %%Page
 0.06 0.15 0.23 rg 0 768 595 74 re f
@@ -181,7 +181,7 @@ BT /F2 22 Tf 43 784 Td (FAT12 - technical reference) Tj ET
 0.08 0.14 0.20 rg BT /F3 10 Tf 43 552 Td (implementation/OS-specific. Preserve associated LFN records through rename/delete) Tj ET
 0.08 0.14 0.20 rg BT /F3 10 Tf 43 538 Td (and detect orphaned entries. Historical UCS-2 terminology differs from UTF-16) Tj ET
 0.08 0.14 0.20 rg BT /F3 10 Tf 43 524 Td (surrogate handling. Short-case bits do not encode arbitrary mixed case.) Tj ET
-0.2 0.3 0.4 rg BT /F1 9 Tf 43 32 Td (Version 1.0.0 | FAT12 | 8 / 13) Tj ET
+0.2 0.3 0.4 rg BT /F1 9 Tf 43 32 Td (Version 1.0.1 | FAT12 | 8 / 13) Tj ET
 
 %%Page
 0.06 0.15 0.23 rg 0 768 595 74 re f
@@ -203,7 +203,7 @@ BT /F2 22 Tf 43 784 Td (FAT12 - technical reference) Tj ET
 0.08 0.14 0.20 rg BT /F3 10 Tf 43 538 Td (profiles. FATX \(Xbox 2001\) uses incompatible boot and 64-byte directory records;) Tj ET
 0.08 0.14 0.20 rg BT /F3 10 Tf 43 524 Td (Turbo FAT is a NetWare derivative. FAT+ draft \(2007\) is not baseline FAT16/32. Do) Tj ET
 0.08 0.14 0.20 rg BT /F3 10 Tf 43 510 Td (not claim support or silently reformat any of these formats.) Tj ET
-0.2 0.3 0.4 rg BT /F1 9 Tf 43 32 Td (Version 1.0.0 | FAT12 | 9 / 13) Tj ET
+0.2 0.3 0.4 rg BT /F1 9 Tf 43 32 Td (Version 1.0.1 | FAT12 | 9 / 13) Tj ET
 
 %%Page
 0.06 0.15 0.23 rg 0 768 595 74 re f
@@ -250,7 +250,7 @@ BT /F2 22 Tf 43 784 Td (FAT12 - technical reference) Tj ET
 0.08 0.14 0.20 rg BT /F3 10 Tf 43 152 Td (Distinguish bytes logically visible from allocation slack. Preserve native) Tj ET
 0.08 0.14 0.20 rg BT /F3 10 Tf 43 138 Td (timestamps, name aliases, attributes and directory identity; do not repair a) Tj ET
 0.08 0.14 0.20 rg BT /F3 10 Tf 43 124 Td (conflicting allocation by assuming the first claimant is correct.) Tj ET
-0.2 0.3 0.4 rg BT /F1 9 Tf 43 32 Td (Version 1.0.0 | FAT12 | 10 / 13) Tj ET
+0.2 0.3 0.4 rg BT /F1 9 Tf 43 32 Td (Version 1.0.1 | FAT12 | 10 / 13) Tj ET
 
 %%Page
 0.06 0.15 0.23 rg 0 768 595 74 re f
@@ -272,7 +272,7 @@ BT /F2 22 Tf 43 784 Td (FAT12 - technical reference) Tj ET
 0.08 0.14 0.20 rg BT /F3 10 Tf 43 528 Td (evidence is not a current support claim.) Tj ET
 0.08 0.14 0.20 rg BT /F3 10 Tf 43 504 Td (Historical source reference:) Tj ET
 0.08 0.14 0.20 rg BT /F3 10 Tf 43 490 Td (https://github.com/Infiltrator-Projects/Filesystem-FAT12/tree/dbce3087376c .) Tj ET
-0.2 0.3 0.4 rg BT /F1 9 Tf 43 32 Td (Version 1.0.0 | FAT12 | 11 / 13) Tj ET
+0.2 0.3 0.4 rg BT /F1 9 Tf 43 32 Td (Version 1.0.1 | FAT12 | 11 / 13) Tj ET
 
 %%Page
 0.06 0.15 0.23 rg 0 768 595 74 re f
@@ -293,7 +293,7 @@ BT /F2 22 Tf 43 784 Td (FAT12 - technical reference) Tj ET
 0.08 0.14 0.20 rg BT /F3 10 Tf 43 552 Td (; ECMA-107, 2nd edition, June 1995,) Tj ET
 0.08 0.14 0.20 rg BT /F3 10 Tf 43 538 Td (https://ecma-international.org/publications-and-standards/standards/ecma-107/ .) Tj ET
 0.08 0.14 0.20 rg BT /F3 10 Tf 43 524 Td (Historical nonstandard profiles are not normative for the Microsoft EFI format.) Tj ET
-0.2 0.3 0.4 rg BT /F1 9 Tf 43 32 Td (Version 1.0.0 | FAT12 | 12 / 13) Tj ET
+0.2 0.3 0.4 rg BT /F1 9 Tf 43 32 Td (Version 1.0.1 | FAT12 | 12 / 13) Tj ET
 %%Page
 0.06 0.15 0.23 rg 0 768 595 74 re f
 1 1 1 rg BT /F2 10 Tf 43 811 Td (INFILTRATOR / FILESYSTEM ENGINEERING) Tj ET
@@ -315,4 +315,4 @@ BT /F2 22 Tf 43 784 Td (FAT12 - technical reference) Tj ET
 0.08 0.14 0.20 rg BT /F3 10 Tf 43 448 Td (Native FAT12 supported profiles only. Physical power loss, unqualified OEM) Tj ET
 0.08 0.14 0.20 rg BT /F3 10 Tf 43 434 Td (variants and actual consumer deployment remain separate. Generic amd64 DEB and) Tj ET
 0.08 0.14 0.20 rg BT /F3 10 Tf 43 420 Td (source-first native RUN; no production kernel or FUSE path.) Tj ET
-0.2 0.3 0.4 rg BT /F1 9 Tf 43 32 Td (Version 1.0.0 | FAT12 | 13 / 13) Tj ET
+0.2 0.3 0.4 rg BT /F1 9 Tf 43 32 Td (Version 1.0.1 | FAT12 | 13 / 13) Tj ET
