@@ -3,7 +3,7 @@
 Original: https://github.com/Infiltrator-Projects/Filesystems
 Pinned source commit: d7a572dcd0d11f7bc69cc05e09e3e944be747838
 Target variant: FAT12
-Imported on an isolated migration branch; not a qualified standalone driver.
+Historical import on an isolated migration branch; the initial imported snapshot was not a qualified standalone driver. The independent [v1.0.0 runtime](https://github.com/Infiltrator-Projects/Filesystem-FAT12/releases/tag/v1.0.0) is now published.
 
 This is a full, untrimmed source copy. It includes the existing Linux,
 TianoCore EDK2, FatFs, Common, and defragmentation sources as found in the
