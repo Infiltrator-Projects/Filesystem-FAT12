@@ -366,13 +366,15 @@ static int fj_mount(const IfsFsHostRuntimeV2 *h,const IfsClassicFatVolume *g,
 done:
     h->release(h->context,data);return rc;
 }
-static int fj_initialize(const IfsFsHostRuntimeV2 *h,const IfsClassicFatVolume *g)
+/* Newly formatted media must use the original single-sector BPB.
+ * Legacy journal detection remains solely for recovery of previously issued media. */
+static int fj_validate_native_format(const IfsFsHostRuntimeV2 *h,const IfsClassicFatVolume *g)
 {
-    uint32_t identity=0u;
-    int rc=fj_identity(h,g,&identity);if(rc!=IFS_FS_OK)return rc;
-    /* Initialization only writes reserved sectors on newly formatted media.
-     * Clean headers can also be installed on a larger physical-sector host;
-     * relocation itself remains gated until its atomicity is qualified. */
-    return fj_clear(h,g,identity);
+    uint8_t boot[512];
+    int rc=ifs_fs_host_read_bytes_v2(h,0u,boot,sizeof boot);
+    if(rc!=IFS_FS_OK)return rc;
+    if(g->fat_offset!=g->bytes_per_sector || fj_u16(boot+14)!=1u ||
+       !memcmp(boot+3,FJ_OEM,8u))return IFS_FS_CORRUPT;
+    return IFS_FS_OK;
 }
 #endif

@@ -75,7 +75,8 @@ typedef struct {uint32_t b,unit,clusters,roots,copies,fat_bytes;uint64_t fat,roo
 static Layout geometry(const Disk *d){
     const uint8_t *p=d->bytes;unsigned b=le16(p+11),spc=p[13],reserved=le16(p+14),copies=p[16],roots=le16(p+17),f=le16(p+22),total=le16(p+19);
     if(!total)total=le32(p+32);
-    assert(p[510]==0x55&&p[511]==0xaa&&b==d->sector&&spc&&!(spc&(spc-1u))&&reserved&&copies&&roots&&f);
+    assert(p[510]==0x55&&p[511]==0xaa&&b==d->sector&&spc&&!(spc&(spc-1u))&&reserved==1u&&copies&&roots&&f);
+    assert(memcmp(p+3,"IFSJFAT",7u)!=0);
     uint64_t fat=(uint64_t)reserved*b,root=fat+(uint64_t)copies*f*b,data=root+(uint64_t)((roots*32u+b-1u)/b)*b,end=(uint64_t)total*b;
     assert(data<end&&end<=d->size);
     unsigned clusters=(unsigned)((end-data)/(b*spc));
