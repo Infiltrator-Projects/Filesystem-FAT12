@@ -77,6 +77,9 @@ static int bound;
 static uint16_t short_codepage=437u;
 static int32_t fat_civil_offset_minutes;
 static uint32_t fat_repair_copy;
+/* Original DOS naming is the default. VFAT is an explicit per-lease policy. */
+static uint32_t fat_allow_vfat;
+int ifs_fatfs_allow_vfat(void){return fat_allow_vfat!=0u;}
 static int format_preview;
 static int preview_boot_seen;
 static uint8_t preview_boot[512];
@@ -882,13 +885,15 @@ static int common_select_codepage(const IfsFsHostRuntimeV2 *host,uint32_t *forma
      * keep a borrowed options pointer as mutable provider state. */
     const void *data=NULL;uint32_t bytes=0,options[7]={0};
     int rc=ifs_fs_host_options_v2(host,FS_ID,&data,&bytes);
-    int32_t offset=0;uint32_t copy=0;
+    int32_t offset=0;uint32_t copy=0,names=0;
     if(rc==IFS_FS_OK){
         if(bytes!=16u && (!format_geometry || bytes!=sizeof options))return IFS_FS_INVALID;
         memcpy(options,data,bytes);
         memcpy(&offset,&options[1],sizeof offset);copy=options[2];
-        if(options[0]!=(bytes==16u?1u:2u) || options[3] || offset< -1440 || offset>1440 || copy>4u)
+        if((options[0]!=3u && (options[0]!=(bytes==16u?1u:2u) || options[3])) ||
+           (options[0]==3u && (options[3]&~1u)) || offset< -1440 || offset>1440 || copy>4u)
             return IFS_FS_INVALID;
+        names=options[0]==3u?options[3]:0u;
         if(bytes==sizeof options){
             /* Format-only configuration is validated against actual BPB
              * geometry before the first destructive write. Zero selects
@@ -905,7 +910,7 @@ static int common_select_codepage(const IfsFsHostRuntimeV2 *host,uint32_t *forma
     if(!page)page=437u;
     if(page>UINT16_MAX || f_setcp((WORD)page)!=FR_OK)return IFS_FS_UNSUPPORTED;
     short_codepage=(uint16_t)page;
-    fat_civil_offset_minutes=offset;fat_repair_copy=copy;
+    fat_civil_offset_minutes=offset;fat_repair_copy=copy;fat_allow_vfat=names;
     return IFS_FS_OK;
 }
 static int common_format(const IfsFsHostRuntimeV2 *host, uint32_t variant,
@@ -2106,6 +2111,7 @@ typedef struct {
     __typeof__(short_codepage) saved_short_codepage;
     __typeof__(fat_civil_offset_minutes) saved_fat_civil_offset_minutes;
     __typeof__(fat_repair_copy) saved_fat_repair_copy;
+    uint32_t saved_fat_allow_vfat;
     __typeof__(format_preview) saved_format_preview;
     __typeof__(preview_boot_seen) saved_preview_boot_seen;
     __typeof__(preview_boot) saved_preview_boot;
@@ -2139,6 +2145,7 @@ static void fat_load_lease(FatLease *slot)
         memcpy(&short_codepage,&slot->saved_short_codepage,sizeof short_codepage);
         memcpy(&fat_civil_offset_minutes,&slot->saved_fat_civil_offset_minutes,sizeof fat_civil_offset_minutes);
         memcpy(&fat_repair_copy,&slot->saved_fat_repair_copy,sizeof fat_repair_copy);
+        fat_allow_vfat=slot->saved_fat_allow_vfat;
         memcpy(&format_preview,&slot->saved_format_preview,sizeof format_preview);
         memcpy(&preview_boot_seen,&slot->saved_preview_boot_seen,sizeof preview_boot_seen);
         memcpy(&preview_boot,&slot->saved_preview_boot,sizeof preview_boot);
@@ -2164,6 +2171,7 @@ static void fat_load_lease(FatLease *slot)
         memset(&short_codepage,0,sizeof short_codepage);
         memset(&fat_civil_offset_minutes,0,sizeof fat_civil_offset_minutes);
         memset(&fat_repair_copy,0,sizeof fat_repair_copy);
+        fat_allow_vfat=0u;
         memset(&format_preview,0,sizeof format_preview);
         memset(&preview_boot_seen,0,sizeof preview_boot_seen);
         memset(&preview_boot,0,sizeof preview_boot);
@@ -2234,6 +2242,7 @@ static void fat_save_current(void)
     memcpy(&slot->saved_short_codepage,&short_codepage,sizeof short_codepage);
     memcpy(&slot->saved_fat_civil_offset_minutes,&fat_civil_offset_minutes,sizeof fat_civil_offset_minutes);
     memcpy(&slot->saved_fat_repair_copy,&fat_repair_copy,sizeof fat_repair_copy);
+    slot->saved_fat_allow_vfat=fat_allow_vfat;
     memcpy(&slot->saved_format_preview,&format_preview,sizeof format_preview);
     memcpy(&slot->saved_preview_boot_seen,&preview_boot_seen,sizeof preview_boot_seen);
     memcpy(&slot->saved_preview_boot,&preview_boot,sizeof preview_boot);

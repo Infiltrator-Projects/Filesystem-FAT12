@@ -2606,6 +2606,26 @@ static FRESULT dir_find (	/* FR_OK(0):succeeded, !=0:error */
 /* Register an object to the directory                                   */
 /*-----------------------------------------------------------------------*/
 
+#if FF_USE_LFN
+extern int ifs_fatfs_allow_vfat(void);
+/* A new classic DOS entry must be a lossless OEM 8.3 name. Preserve
+ * foreign LFNs for lookup/read, but never create them in DOS mode.
+ * Device names remain reserved regardless of extension. */
+static int ifs_original_dos_name(DIR *dp)
+{
+    if(ifs_fatfs_allow_vfat())return 1;
+    const BYTE *f=dp->fn;
+    if(f[NSFLAG]&(NS_LOSS|NS_DOT|NS_NONAME))return 0;
+    if(!memcmp(f,"CON     ",8)||!memcmp(f,"PRN     ",8)||
+       !memcmp(f,"AUX     ",8)||!memcmp(f,"NUL     ",8)||
+       !memcmp(f,"CLOCK$  ",8)||
+       ((!memcmp(f,"COM",3)||!memcmp(f,"LPT",3))&&
+        f[3]>='1'&&f[3]<='9'&&!memcmp(f+4,"    ",4)))return 0;
+    dp->fn[NSFLAG]&=(BYTE)~(NS_LFN|NS_BODY|NS_EXT);
+    return 1;
+}
+#endif
+
 static FRESULT dir_register (	/* FR_OK:succeeded, FR_DENIED:no free entry or too many SFN collision, FR_DISK_ERR:disk error */
 	DIR* dp						/* Target directory with object name to be created */
 )
@@ -2618,6 +2638,7 @@ static FRESULT dir_register (	/* FR_OK:succeeded, FR_DENIED:no free entry or too
 	BYTE sn[12];
 
 
+    if(!ifs_original_dos_name(dp))return FR_INVALID_NAME;
 	if (dp->fn[NSFLAG] & (NS_DOT | NS_NONAME)) return FR_INVALID_NAME;	/* Check name validity */
 	for (len = 0; fs->lfnbuf[len]; len++) ;	/* Get lfn length */
 
@@ -5473,6 +5494,9 @@ FRESULT f_mkdir (
 		if (res == FR_OK) {						/* Invalid name or name collision */
 			res = (dj.fn[NSFLAG] & (NS_DOT | NS_NONAME)) ? FR_INVALID_NAME : FR_EXIST;
 		}
+#if FF_USE_LFN
+        if(res==FR_NO_FILE && !ifs_original_dos_name(&dj))res=FR_INVALID_NAME;
+#endif
 		if (res == FR_NO_FILE) {				/* It is clear to create a new directory */
 			sobj.fs = fs;						/* New object ID to create a new chain */
 			dcl = create_chain(&sobj, 0);		/* Allocate a cluster for the new directory */

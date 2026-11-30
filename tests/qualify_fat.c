@@ -21,6 +21,7 @@
 typedef struct {max_align_t alignment;size_t n;} Mem;
 typedef struct {uint8_t *bytes;size_t size,live,peak;unsigned sector,reads,writes,allocs;} Disk;
 static unsigned width;
+static int historical_metrics;
 static const IfsFsCoreOpsV2 *core;
 static const IfsFsVolumeOpsV2 *vol;
 static const IfsFsAllocationOpsV2 *allocation;
@@ -54,6 +55,11 @@ static IfsFsHostRuntimeV2 host(Disk *d,int ro){
         .volume_bytes=d->size,.logical_sector_bytes=d->sector,.physical_sector_bytes=d->sector,.maximum_transfer_bytes=65536,.context=d,
         .read_at=rd,.write_at=ro?NULL:wr,.flush=ro?NULL:flush,.allocate=allocate,.release=release};
     assert(ifs_fs_host_v2_valid(&h));return h;
+}
+static void vfat_profile(IfsFsHostRuntimeV2 *h){
+    static const uint32_t options[4]={3u,0u,0u,1u};
+    h->options_format_id=width==12?"fat12":"fat16";
+    h->options_data=options;h->options_bytes=sizeof options;
 }
 static void *mount(IfsFsHostRuntimeV2 *h){
     void *v=NULL;IfsFsVolumeInfoV2 info={.structure_bytes=sizeof info};OK(core->mount(h,&v,&info));assert(v);return v;
@@ -164,7 +170,7 @@ static void model(Disk *d,unsigned operations,uint32_t seed){
 /* Many real directory children exercise each queue growth boundary.
  * Record namespace validation resource use independently of build flags. */
 static void metrics(void){
-    Disk d=disk(512,0);IfsFsHostRuntimeV2 h=host(&d,0);OK(vol->format(&h,width,"METRIC",0));void *v=mount(&h);
+    Disk d=disk(512,0);IfsFsHostRuntimeV2 h=host(&d,0);OK(vol->format(&h,width,"METRIC",0));if(!historical_metrics)vfat_profile(&h);void *v=mount(&h);
     OK(core->create(v,"/TREE",IFS_FS_ENTRY_DIRECTORY));
     for(unsigned i=0;i<70;i++){
         char p[96];snprintf(p,sizeof p,"/TREE/branch %03u",i);OK(core->create(v,p,IFS_FS_ENTRY_DIRECTORY));
@@ -189,7 +195,7 @@ static void exchange(const char *mode,const char *image,const char *data){
     Disk d=disk(512,0);IfsFsHostRuntimeV2 h=host(&d,0);
     if(!strcmp(mode,"produce"))OK(vol->format(&h,width,"EXCHANGE",0));
     else{size_t bytes;uint8_t *foreign=load(image,&bytes);assert(bytes==d.size);memcpy(d.bytes,foreign,bytes);free(foreign);}
-    void *v=mount(&h);
+    vfat_profile(&h);void *v=mount(&h);
     if(!strcmp(mode,"consume"))payload(v,"/Foreign long name.bin",b,(unsigned)n);
     OK(core->create(v,"/Native long name.bin",IFS_FS_ENTRY_FILE));OK(core->write(v,"/Native long name.bin",0,b,(uint32_t)n));
     payload(v,"/Native long name.bin",b,(unsigned)n);clean(v);unmount(&d,v);save(image,d.bytes,d.size);free(d.bytes);free(b);
@@ -201,7 +207,7 @@ static int discard_disk(void *ctx,uint64_t at,uint64_t n){
 }
 static void operations(void){
     Disk d=disk(512,0);IfsFsHostRuntimeV2 h=host(&d,0);h.capabilities|=IFS_FS_HOST_DISCARD;h.discard=discard_disk;
-    OK(vol->format(&h,width,"NATIVE",0));void *v=mount(&h);
+    OK(vol->format(&h,width,"NATIVE",0));vfat_profile(&h);void *v=mount(&h);
     Layout g=geometry(&d);unsigned n=3*g.unit;uint8_t *a=malloc(n),*b=malloc(g.unit);assert(a&&b);
     pattern(a,n,1793);pattern(b,g.unit,385);
     OK(core->create(v,"/Target long file.bin",IFS_FS_ENTRY_FILE));
@@ -262,6 +268,43 @@ static void native_cluster_limit(void){
     puts("PASS: original FAT cluster ceiling and non-destructive geometry rejection");
 }
 
+/* DOS mode must reject incompatible names before writes, including
+ * the handle-create path, while accepting case-insensitive OEM 8.3 names. */
+static void original_dos_names(void){
+    Disk d=disk(512,0);IfsFsHostRuntimeV2 h=host(&d,0);
+    OK(vol->format(&h,width,"DOS",0));void *v=mount(&h);
+    OK(core->create(v,"/MiXeD.TxT",IFS_FS_ENTRY_FILE));
+    OK(core->write(v,"/MIXED.TXT",0,"DOS",3));unsigned before=d.writes;
+    assert(core->create(v,"/Long file name.txt",IFS_FS_ENTRY_FILE)==IFS_FS_INVALID);
+    assert(core->create(v,"/Long directory name",IFS_FS_ENTRY_DIRECTORY)==IFS_FS_INVALID);
+    assert(core->create(v,"/CON.TXT",IFS_FS_ENTRY_FILE)==IFS_FS_INVALID);
+    assert(core->rename(v,"/MIXED.TXT","/Long renamed name.txt")==IFS_FS_INVALID);
+    void *file=NULL;
+    assert(handles->open(v,"/Handle long name.txt",IFS_FS_OPEN_WRITE|IFS_FS_OPEN_CREATE,&file)==IFS_FS_INVALID);
+    assert(!file&&d.writes==before);
+    payload(v,"/mixed.txt",(const uint8_t*)"DOS",3);
+    OK(core->rename(v,"/MIXED.TXT","/NeW.TxT"));
+    clean(v);unmount(&d,v);
+    Layout g=geometry(&d);unsigned found=0;
+    for(unsigned i=0;i<g.roots;i++){
+        const uint8_t *e=d.bytes+g.root+i*32u;
+        if(!e[0])break;
+        if(e[0]==0xe5)continue;
+        assert(e[11]!=0x0fu&&e[12]==0u);
+        if(!memcmp(e,"NEW     TXT",11))found++;
+    }
+    assert(found==1u);
+    /* Explicit VFAT may publish genuine LFNs; strict mounts must read them. */
+    vfat_profile(&h);v=mount(&h);
+    OK(core->create(v,"/Native Windows name.txt",IFS_FS_ENTRY_FILE));
+    OK(core->write(v,"/Native Windows name.txt",0,"VFAT",4));
+    unmount(&d,v);h=host(&d,0);v=mount(&h);
+    payload(v,"/Native Windows name.txt",(const uint8_t*)"VFAT",4);
+    before=d.writes;assert(core->create(v,"/Other long name.txt",IFS_FS_ENTRY_FILE)==IFS_FS_INVALID);
+    assert(d.writes==before);clean(v);unmount(&d,v);free(d.bytes);
+    puts("PASS: original DOS 8.3 creation and explicit native VFAT interoperability");
+}
+
 int main(int argc,char **argv){
     assert(argc==4||argc==6||argc==5);setvbuf(stdout,NULL,_IONBF,0);width=(unsigned)strtoul(argv[2],NULL,10);assert(width==12||width==16);
     void *lib=dlopen(argv[1],RTLD_NOW|RTLD_LOCAL);if(!lib){fprintf(stderr,"%s\n",dlerror());return 1;}
@@ -274,8 +317,9 @@ int main(int argc,char **argv){
     if(argc==5)repair_image(argv[3],argv[4]);
     else if(argc==6)exchange(argv[3],argv[4],argv[5]);
     else if(!strcmp(argv[3],"--metrics"))metrics();
+    else if(!strcmp(argv[3],"--historical-metrics")){historical_metrics=1;metrics();}
     else if(!strcmp(argv[3],"--check")){
-        native_cluster_limit();operations();metrics();for(unsigned i=0;i<2;i++){Disk d=disk(i?4096:512,0);IfsFsHostRuntimeV2 h=host(&d,0);OK(vol->format(&h,width,"MODEL",0));model(&d,1000,0x82b45u+i);}
+        native_cluster_limit();original_dos_names();operations();metrics();for(unsigned i=0;i<2;i++){Disk d=disk(i?4096:512,0);IfsFsHostRuntimeV2 h=host(&d,0);OK(vol->format(&h,width,"MODEL",0));model(&d,1000,0x82b45u+i);}
     }else if(!strcmp(argv[3],"--stress")){
         for(unsigned i=0;i<4;i++){Disk d=disk(i%2?4096:512,0);IfsFsHostRuntimeV2 h=host(&d,0);OK(vol->format(&h,width,"MODEL",0));model(&d,50000,0x62d813u+17*i);}
         puts("PASS: 200000 independent model operations");

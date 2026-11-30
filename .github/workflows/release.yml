@@ -46,7 +46,7 @@ jobs:
           git fetch --no-tags origin 60859debc39ebddb951613d790e2128a602fdfcc
           git worktree add --detach "$RUNNER_TEMP/fat-baseline" 60859debc39ebddb951613d790e2128a602fdfcc
           make -C "$RUNNER_TEMP/fat-baseline" all
-          build/qualify_fat "$RUNNER_TEMP/fat-baseline/build/FAT12.so" 12 --metrics
+          build/qualify_fat "$RUNNER_TEMP/fat-baseline/build/FAT12.so" 12 --historical-metrics
           build/qualify_fat ./build/FAT12.so 12 --metrics
       - name: Cross-check real filesystem images with independent dosfstools and mtools
         run: make interoperability
