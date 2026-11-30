@@ -549,7 +549,8 @@ static int preview_matches_format(void)
     if (!preview_boot_seen || preview_boot[510]!=0x55u || preview_boot[511]!=0xaau ||
         bytes!=device.sector_bytes || !sectors_per_cluster ||
         (sectors_per_cluster & (sectors_per_cluster-1u)) ||
-        !reserved || !fats || !roots || !fat_sectors) return 0;
+        reserved!=1u || (uint64_t)bytes*sectors_per_cluster>32768u ||
+        !fats || !roots || !fat_sectors) return 0;
     if (!sectors) sectors=boot32(32u);
     root_sectors=((uint64_t)roots*32u+bytes-1u)/bytes;
     overhead=(uint64_t)reserved+(uint64_t)fats*fat_sectors+root_sectors;
@@ -653,11 +654,11 @@ static int format_volume(const IfsFatfsIo *io,uint32_t cluster_bytes,const char 
     bound=1;
     if (!sector_valid() || f_setcp(short_codepage)!=FR_OK) goto done;
     if (cluster_bytes && (cluster_bytes<device.sector_bytes ||
-        cluster_bytes>(uint64_t)device.sector_bytes*128u ||
+        cluster_bytes>32768u ||
         (cluster_bytes & (cluster_bytes-1u)))) goto done;
     /* Select the smallest valid allocation unit for the requested FAT
      * width. FatFs's unqualified default chooses FAT16 for large volumes
-     * such as a 255 MiB FAT12 test partition. Each candidate is a pure
+     * such as larger FAT12 partitions. Each candidate is a pure
      * dry run: disk_read rejects all calls and disk_write records only the
      * proposed BPB. No media writes occur until width is independently
      * validated against FAT12's strict cluster-count boundary. */
@@ -677,7 +678,7 @@ static int format_volume(const IfsFatfsIo *io,uint32_t cluster_bytes,const char 
         if (cluster_bytes) break;
         if (!candidate) candidate=device.sector_bytes;
         else {
-            if (candidate>(uint64_t)device.sector_bytes*64u) break;
+            if (candidate>=32768u) break;
             candidate*=2u;
         }
     }
@@ -894,7 +895,7 @@ static int common_select_codepage(const IfsFsHostRuntimeV2 *host,uint32_t *forma
              * the native default rather than silently rewriting a choice. */
             uint32_t unit=options[4],roots=options[5],copies=options[6];
             uint32_t sector=host->logical_sector_bytes;
-            if((unit && (unit<sector || unit>(uint64_t)sector*128u || (unit&(unit-1u)))) ||
+            if((unit && (unit<sector || unit>32768u || (unit&(unit-1u)))) ||
                (roots && (roots>32768u || roots%(sector/32u))) || copies>4u)
                 return IFS_FS_INVALID;
             format_geometry[0]=unit;format_geometry[1]=roots;format_geometry[2]=copies;
@@ -1945,7 +1946,7 @@ static int default_format_profile(IfsFsFormatProfileV2 *p)
         .format_variant=12u, .probe_variant=12u,
         .layout=IFS_FS_LAYOUT_MULTI_EXTENT,
         .minimum_bytes=131ull*512u, /* 33 clusters, default root and reserved region */
-        .recommended_bytes=255ull*1024u*1024u,
+        .recommended_bytes=1474560u, /* original 1.44 MiB floppy */
         /* The upper bound depends on the selected logical sector and
          * cluster geometry; the formatter checks the exact BPB. */
         .maximum_bytes=0u

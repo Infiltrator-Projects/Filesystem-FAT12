@@ -245,6 +245,23 @@ static void repair_image(const char *mode,const char *path){
     clean(v);unmount(&d,v);v=mount(&h);clean(v);unmount(&d,v);save(path,d.bytes,d.size);free(d.bytes);
 }
 
+/* A volume too large for native 32 KiB clusters must be rejected before
+ * any destructive write. A small backing allocation intentionally catches
+ * unexpected physical I/O; the host advertises the requested large geometry. */
+static void native_cluster_limit(void){
+    Disk d=disk(512,0);IfsFsHostRuntimeV2 h=host(&d,0);
+    h.volume_bytes=width==12?UINT64_C(268435456):UINT64_C(4294967296);
+    memset(d.bytes,0xa5,d.size);
+    int rc=vol->format(&h,width,"LIMIT",0);
+    assert(rc==IFS_FS_UNSUPPORTED && !d.writes);
+    for(size_t i=0;i<d.size;i++)assert(d.bytes[i]==0xa5);
+    free(d.bytes);
+    d=disk(512,0);h=host(&d,0);OK(vol->format(&h,width,"LIMIT",0));
+    Layout g=geometry(&d);assert(g.unit<=32768u);
+    free(d.bytes);
+    puts("PASS: original FAT cluster ceiling and non-destructive geometry rejection");
+}
+
 int main(int argc,char **argv){
     assert(argc==4||argc==6||argc==5);setvbuf(stdout,NULL,_IONBF,0);width=(unsigned)strtoul(argv[2],NULL,10);assert(width==12||width==16);
     void *lib=dlopen(argv[1],RTLD_NOW|RTLD_LOCAL);if(!lib){fprintf(stderr,"%s\n",dlerror());return 1;}
@@ -258,7 +275,7 @@ int main(int argc,char **argv){
     else if(argc==6)exchange(argv[3],argv[4],argv[5]);
     else if(!strcmp(argv[3],"--metrics"))metrics();
     else if(!strcmp(argv[3],"--check")){
-        operations();metrics();for(unsigned i=0;i<2;i++){Disk d=disk(i?4096:512,0);IfsFsHostRuntimeV2 h=host(&d,0);OK(vol->format(&h,width,"MODEL",0));model(&d,1000,0x82b45u+i);}
+        native_cluster_limit();operations();metrics();for(unsigned i=0;i<2;i++){Disk d=disk(i?4096:512,0);IfsFsHostRuntimeV2 h=host(&d,0);OK(vol->format(&h,width,"MODEL",0));model(&d,1000,0x82b45u+i);}
     }else if(!strcmp(argv[3],"--stress")){
         for(unsigned i=0;i<4;i++){Disk d=disk(i%2?4096:512,0);IfsFsHostRuntimeV2 h=host(&d,0);OK(vol->format(&h,width,"MODEL",0));model(&d,50000,0x62d813u+17*i);}
         puts("PASS: 200000 independent model operations");
