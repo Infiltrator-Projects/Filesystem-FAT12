@@ -158,11 +158,12 @@ jobs:
           test "$(find dist -maxdepth 1 -type f -name '*.run' | wc -l)" -eq 1
           test "$(find dist -type f | wc -l)" -eq 2
           test "$(find dist -name '*.ko' -o -name '*.efi' | wc -l)" -eq 0
+          bash scripts/normalize-v1-release.sh
           if gh release view "$tag" >/dev/null 2>&1; then
             echo "Immutable $tag exists; no release update required."
             exit 0
           fi
           sha256sum dist/*.deb dist/*.run
-          gh release create "$tag" dist/*.deb dist/*.run \
+          gh release create "$tag" dist/*.deb dist/*.run --latest \
             --target "$GITHUB_SHA" --title "Filesystem FAT12 ${version}" \
             --notes "One canonical Common V2 FAT12.so and source-first native installer. No filesystem-specific kernel module or independent EFI driver. Common V2 filesystem operations, freestanding firmware profile, native and portable package qualification passed."
