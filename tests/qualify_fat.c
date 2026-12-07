@@ -288,6 +288,42 @@ static void native_cluster_limit(void){
     puts("PASS: all FAT12 allocation units through 64 KiB, extended volume and non-destructive geometry rejection");
 }
 
+/* A 60 MiB file cannot be duplicated into this 255 MiB, 200 MiB
+ * occupied volume. Interleave allocations, then verify both policies,
+ * all file bytes, free space, and a fresh native mount. */
+static void dense_relocation(void){
+    Disk d=disk(512,255u*1024u*1024u);IfsFsHostRuntimeV2 h=host(&d,0);
+    OK(vol->format(&h,12u,"DENSE",0));
+    Layout g=geometry(&d);assert(g.unit==65536u);
+    const unsigned chunks[]={2u,3u,5u,8u,13u,17u,22u,30u};
+    const unsigned chunk=2u*1024u*1024u;
+    uint8_t *data=malloc(chunk);assert(data);
+    void *v=mount(&h);char name[16];
+    for(unsigned i=0;i<8u;++i){snprintf(name,sizeof name,"/F%u.BIN",i);OK(core->create(v,name,IFS_FS_ENTRY_FILE));}
+    for(unsigned n=0;n<30u;++n)for(unsigned i=0;i<8u;++i)if(n<chunks[i]){
+        snprintf(name,sizeof name,"/F%u.BIN",i);pattern(data,chunk,31u*i+n);
+        OK(core->write(v,name,(uint64_t)n*chunk,data,chunk));
+    }
+    clean(v);uint64_t free_before=free_count(&d,&g);assert(free_before<60u*1024u*1024u);
+    for(unsigned policy=0u;policy<=10u;policy+=10u){
+        void *plan=NULL;uint64_t moved=0u;OK(defrag->plan(v,"/",policy,&plan));
+        OK(defrag->execute(v,plan,&moved));OK(defrag->verify(v,plan));
+        defrag->release_plan(v,plan);clean(v);unmount(&d,v);v=mount(&h);
+        assert(free_count(&d,&g)==free_before);
+        for(unsigned i=0;i<8u;++i){
+            snprintf(name,sizeof name,"/F%u.BIN",i);assert(length(v,name)==(uint64_t)chunks[i]*chunk);
+            uint8_t *actual=malloc(chunk);assert(actual);
+            for(unsigned n=0;n<chunks[i];++n){
+                pattern(data,chunk,31u*i+n);OK(core->read(v,name,(uint64_t)n*chunk,actual,chunk));
+                assert(!memcmp(data,actual,chunk));
+            }
+            free(actual);
+        }
+    }
+    check_allocation(&d,v);unmount(&d,v);free(data);free(d.bytes);
+    puts("PASS: high-occupancy FAT12 relocation and growth without file-sized scratch");
+}
+
 /* DOS mode must reject incompatible names before writes, including
  * the handle-create path, while accepting case-insensitive OEM 8.3 names. */
 static void original_dos_names(void){
@@ -339,7 +375,7 @@ int main(int argc,char **argv){
     else if(!strcmp(argv[3],"--metrics"))metrics();
     else if(!strcmp(argv[3],"--historical-metrics")){historical_metrics=1;metrics();}
     else if(!strcmp(argv[3],"--check")){
-        native_cluster_limit();original_dos_names();operations();metrics();for(unsigned i=0;i<2;i++){Disk d=disk(i?4096:512,0);IfsFsHostRuntimeV2 h=host(&d,0);OK(vol->format(&h,width,"MODEL",0));model(&d,1000,0x82b45u+i);}
+        native_cluster_limit();dense_relocation();original_dos_names();operations();metrics();for(unsigned i=0;i<2;i++){Disk d=disk(i?4096:512,0);IfsFsHostRuntimeV2 h=host(&d,0);OK(vol->format(&h,width,"MODEL",0));model(&d,1000,0x82b45u+i);}
     }else if(!strcmp(argv[3],"--stress")){
         for(unsigned i=0;i<4;i++){Disk d=disk(i%2?4096:512,0);IfsFsHostRuntimeV2 h=host(&d,0);OK(vol->format(&h,width,"MODEL",0));model(&d,50000,0x62d813u+17*i);}
         puts("PASS: 200000 independent model operations");
