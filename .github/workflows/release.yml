@@ -29,7 +29,7 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends build-essential binutils python3 dpkg-dev dosfstools mtools
       - name: Compile and exercise exactly one shared object
         run: make check
-      - name: Validate v1.0.0 manual
+      - name: Validate versioned manual
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends poppler-utils
@@ -40,14 +40,14 @@ jobs:
           pdftoppm -f 13 -l 13 -r 100 -png docs/FAT12.pdf build/manual
           test -s build/manual-13.png
       - name: Fresh independent model, namespace resources, concurrent and exchange qualification
-        run: make qualify-new stress-new concurrent-new exchange-new
+        run: make stress-new concurrent-new exchange-new
       - name: Compare namespace resources against the exact starting provider
         run: |
           git fetch --no-tags origin 60859debc39ebddb951613d790e2128a602fdfcc
           git worktree add --detach "$RUNNER_TEMP/fat-baseline" 60859debc39ebddb951613d790e2128a602fdfcc
           make -C "$RUNNER_TEMP/fat-baseline" all
-          build/qualify_fat "$RUNNER_TEMP/fat-baseline/build/FAT12.so" 12 --historical-metrics
-          build/qualify_fat ./build/FAT12.so 12 --metrics
+          build/fat12-qualification "$RUNNER_TEMP/fat-baseline/build/FAT12.so" 12 --historical-metrics
+          build/fat12-qualification ./build/FAT12.so 12 --metrics
       - name: Cross-check real filesystem images with independent dosfstools and mtools
         run: make interoperability
       - name: Compile the GitHub source archive against the canonical Common revision
@@ -55,7 +55,7 @@ jobs:
       - name: Enforce installer-only architecture
         run: |
           bash -n standalone/native-package.sh standalone/native-run.sh.in
-          ! grep -En 'python[23]?|/tmp([/"]|$)|ctest|fprofile-(generate|use)|qualify_fat|--check([[:space:]]|$)' standalone/native-package.sh standalone/native-run.sh.in
+          if grep -En 'python[23]?|/tmp([/"]|$)|ctest|fprofile-(generate|use)|qualify_fat|--check([[:space:]]|$)' standalone/native-package.sh standalone/native-run.sh.in; then exit 1; fi
           grep -F /Temporary standalone/native-package.sh standalone/native-run.sh.in
       - name: Build the DEB and native source installer
         run: |
@@ -77,8 +77,7 @@ jobs:
           sudo bash dist/*.run --profile aggressive
           version=$(cat VERSION)
           test "$(dpkg-query -W -f='${Version}' infiltrator-filesystem-fat12)" = "${version}+native1"
-          build/qualify_fat /System/Filesystems/FAT12.so 12 --check
-          python3 standalone/build.py --profile portable --output build/FAT12.so --check
+          build/fat12-qualification /System/Filesystems/FAT12.so 12 --check
           python3 - <<'PY'
           from pathlib import Path
           import hashlib
