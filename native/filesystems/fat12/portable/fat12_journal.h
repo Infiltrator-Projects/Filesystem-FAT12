@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
- * FAT12 provider-owned redo journal. Standard FAT data, directories and
+ * FAT12 legacy redo journal replay. Standard FAT data, directories and
  * allocation tables remain unchanged in format. Native formatting reserves
  * 64 sectors, identifies that reservation with an OEM tag, and initializes
  * two independent commit headers. No external journal, device pathname or
@@ -320,21 +320,6 @@ static int fj_checkpoint(const IfsFsHostRuntimeV2 *h,const IfsClassicFatVolume *
     }
     int rc=fj_flush(h);if(rc!=IFS_FS_OK)return rc;
     return fj_clear(h,g,identity);
-}
-static int fj_commit(const IfsFsHostRuntimeV2 *h,const IfsClassicFatVolume *g,
-                     uint32_t identity,const FjPatch *p,uint32_t count)
-{
-    if(!fj_writable(h,g))return IFS_FS_ACCESS;
-    int rc=fj_targets(h,g,p,count);if(rc!=IFS_FS_OK)return rc;
-    for(uint32_t i=0u;i<count;++i){
-        rc=fj_write(h,g,FJ_FIRST_DATA+i,p[i].data);if(rc!=IFS_FS_OK)return rc;
-    }
-    rc=fj_flush(h);if(rc!=IFS_FS_OK)return rc;
-    uint8_t header[4096];fj_make_header(header,g,identity,p,count);
-    rc=fj_publish(h,g,header);if(rc!=IFS_FS_OK)return rc;
-    /* Cancellation is intentionally not observed after commit publication.
-     * Finish checkpointing or retain a recoverable transaction. */
-    return fj_checkpoint(h,g,identity,p,count);
 }
 static int fj_mount(const IfsFsHostRuntimeV2 *h,const IfsClassicFatVolume *g,
                     int *present,uint64_t *recovered)
