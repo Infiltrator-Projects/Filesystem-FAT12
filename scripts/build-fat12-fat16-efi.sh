@@ -14,7 +14,7 @@ git -C "$work/edk2" checkout --quiet "$pin"
 # FAT12/FAT16 drivers are OWNED by our checked-out Filesystems source.
 git -C "$work/edk2" submodule update --init --depth 1 -- BaseTools/Source/C/BrotliCompress MdePkg/Library/MipiSysTLib/mipisyst MdePkg/Library/BaseFdtLib/libfdt
 rm -rf "$work/edk2/FatPkg"
-cp -a "$root/native/filesystems/fat/efi/FatPkg" "$work/edk2/FatPkg"
+cp -a "$root/native/filesystems/fat12/efi/FatPkg" "$work/edk2/FatPkg"
 (
   cd "$work/edk2"
   export WORKSPACE="$PWD" PYTHON_COMMAND=python3

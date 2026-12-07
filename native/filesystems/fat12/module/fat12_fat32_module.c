@@ -3,7 +3,7 @@
  * 28-bit FAT entries, cluster-chain root and FAT32 BPB have their own rules.
  * No unsafe writes, formatting, LFN reconstruction or directory mutation.
  */
-#include "fat32_module.h"
+#include "fat12_fat32_module.h"
 static uint16_t rd16(const uint8_t *p)
 {
     return (uint16_t)((uint16_t)p[0] | ((uint16_t)p[1] << 8));

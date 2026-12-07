@@ -4,10 +4,10 @@
  * rejects overlapping operations with BUSY. A .so is not a Linux VFS mount or EFI driver.
  * Common exposes the one filesystem interface including formatting.
  */
-#include "fatfs_module.h"
-#include "ff.h"
-#include "diskio.h"
-#include "classic_fat_module.h"
+#include "fat12_portable_module.h"
+#include "fat12_engine.h"
+#include "fat12_diskio.h"
+#include "fat12_classic_module.h"
 #include "infiltratr/filesystem_module_v2.h"
 #include "infiltratr/filesystem_media_v2.h"
 #include "infiltratr/filesystem_deleted_v2.h"
@@ -1422,7 +1422,7 @@ static int guarded_common_truncate(void *context, const char *path, uint64_t len
 
 
 
-#include "fat_namespace.h"
+#include "fat12_namespace.h"
 static int common_check(void *context,uint32_t *errors)
 {
     IfsClassicFatIo io;
@@ -1930,8 +1930,8 @@ static const IfsFsAllocationOpsV2 common_allocation={
 
 #include "fat12_relocation.h"
 #include "fat12_repair.h"
-#include "fat_resize.h"
-#include "fat_deleted.h"
+#include "fat12_resize.h"
+#include "fat12_deleted.h"
 static const IfsFsDefragOpsV2 common_v2_defrag={
     .header={IFS_FS_GROUP_ABI_V2,sizeof(IfsFsDefragOpsV2),
              IFS_FS_GROUP_DEFRAG,0u,IFS_FS_DEFRAG_ALL},

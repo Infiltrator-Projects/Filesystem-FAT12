@@ -5,7 +5,7 @@
  * test_media_raw_fat.c. This translation removes Linux/Defragmenter runtime
  * dependencies to enable one self-contained, read-only format module.
  */
-#include "classic_fat_module.h"
+#include "fat12_classic_module.h"
 #ifndef IFS_CLASSIC_FAT_BITS
 #error "Build one FAT variant at a time via its explicit format wrapper"
 #endif

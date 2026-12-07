@@ -114,10 +114,10 @@ case "$1" in
             "$engine_dir/fat_defrag_module.c")
         # The directory may be root-owned while a source file inside it is
         # writable by another user. Never compile such a file as root.
-        for name in fat16_module.c fat16_module.h \
-                    classic_fat_module.c classic_fat_module.h \
-                    ff.c ff.h ffconf.h diskio.h ffunicode.c \
-                    fatfs_libc.c fatfs_module.c fatfs_module.h; do
+        for name in fat12_fat16_module.c fat12_fat16_module.h \
+                    fat12_classic_module.c fat12_classic_module.h \
+                    fat12_engine.c fat12_engine.h fat12_config.h fat12_diskio.h fat12_unicode.c \
+                    fat12_fatfs_libc.c fat12_portable_module.c fat12_portable_module.h; do
             path="$source_dir/$name"
             [[ -f "$path" && ! -L "$path" ]] ||
                 fatal "missing or unsafe FAT16 source: $name"
@@ -142,9 +142,9 @@ case "$1" in
             -D_GNU_SOURCE -D_FILE_OFFSET_BITS=64 -DIFS_FAT_DEFRAG_BITS=16 \
             -DIFS_FATFS_ONLY=16 -I "$source_dir" -I "$engine_dir" \
             -I "$engine_dir/host" -I "$engine_dir/include" -o "$temporary" \
-            "$source_dir/fat16_module.c" "$source_dir/ff.c" \
-            "$source_dir/ffunicode.c" "$source_dir/fatfs_libc.c" \
-            "$source_dir/fatfs_module.c" "${engine_sources[@]}" ||
+            "$source_dir/fat12_fat16_module.c" "$source_dir/fat12_engine.c" \
+            "$source_dir/fat12_unicode.c" "$source_dir/fat12_fatfs_libc.c" \
+            "$source_dir/fat12_portable_module.c" "${engine_sources[@]}" ||
             fatal "FAT16 compilation failed; old module unchanged"
         check_module "$temporary"
         chmod 0644 "$temporary"

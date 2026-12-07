@@ -8,13 +8,13 @@ if(NOT EXISTS "${COMMON_INCLUDE_DIR}/infiltratr/filesystem_module_v2.h")
   message(FATAL_ERROR "Pass the pinned canonical Common V2 include directory")
 endif()
 set(ROOT "${CMAKE_CURRENT_LIST_DIR}/../..")
-set(FS "${ROOT}/native/filesystems/fat")
+set(FS "${ROOT}/native/filesystems/fat12")
 add_library(firmware MODULE
-  "${FS}/module/classic_fat_module.c"
-  "${FS}/portable/fatfs_module.c"
-  "${FS}/portable/ff.c"
-  "${FS}/portable/ffunicode.c"
-  "${FS}/portable/fatfs_libc.c"
+  "${FS}/module/fat12_classic_module.c"
+  "${FS}/portable/fat12_portable_module.c"
+  "${FS}/portable/fat12_engine.c"
+  "${FS}/portable/fat12_unicode.c"
+  "${FS}/portable/fat12_fatfs_libc.c"
 )
 set_target_properties(firmware PROPERTIES PREFIX "" SUFFIX ".so" OUTPUT_NAME "FAT12" C_STANDARD 11 C_STANDARD_REQUIRED ON C_VISIBILITY_PRESET hidden)
 target_include_directories(firmware PRIVATE "${COMMON_INCLUDE_DIR}" "${FS}/module" "${FS}/portable" "${ROOT}/native/include")
