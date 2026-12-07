@@ -10,8 +10,11 @@ module='FAT12.so'
 slug=$(printf '%s' "$repo" | tr '[:upper:]' '[:lower:]')
 package="infiltrator-$slug"
 version=$(cat "$root/VERSION")
-revision=$(git -C "$root" rev-parse HEAD)
-[[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$revision" =~ ^[0-9a-f]{40}$ ]]
+[[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+if [[ "${1:-}" != compile ]]; then
+    revision=$(git -C "$root" rev-parse HEAD)
+    [[ "$revision" =~ ^[0-9a-f]{40}$ ]]
+fi
 [[ "$(dpkg --print-architecture)" == amd64 ]]
 fail() { echo "$repo: $*" >&2; exit 1; }
 as_root() { if [[ $(id -u) == 0 ]]; then "$@"; else sudo "$@"; fi; }
@@ -53,18 +56,11 @@ inspect() {
     if grep 'R_X86_64_' "$work/elf-relocations" | grep -v 'R_X86_64_RELATIVE'; then fail 'Unsupported FAT12 relocation'; fi
     [[ -z "$(nm -D --undefined-only "$so")" ]]
 }
-build_package() {
-    local profile=$1 output=$2 stage="$work/stage" so doc ver lto depends
-    mkdir -p "$stage/System/Filesystems" "$stage/System/Resources/Documentation" "$stage/DEBIAN"
-    so="$stage/System/Filesystems/$module"
-    doc="$stage/System/Resources/Documentation/$repo.pdf"
-    ver=$version
-    lto=disabled
-    if [[ "$profile" == aggressive ]]; then
-        ver="$version+native1"; lto=enabled
-    fi
+compile_module() {
+    local profile=$1 so=$2
     bash "$root/standalone/prepare-common.sh"
-    local base="$root/native/filesystems/fat" flags=(
+    local base="$root/native/filesystems/fat"
+    flags=(
         -std=c11 -fPIC -mno-red-zone -fno-stack-protector -fno-builtin
         -fno-tree-loop-distribute-patterns -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0
         -ffreestanding -fvisibility=hidden -D_GNU_SOURCE -D_FILE_OFFSET_BITS=64
@@ -80,6 +76,18 @@ build_package() {
         -Wl,-z,defs -Wl,-z,relro -Wl,-z,now -o "$so" "$base/module/classic_fat_module.c" \
         "$base/portable/"{fatfs_module.c,ff.c,ffunicode.c,fatfs_libc.c} \
         "-Wl,--version-script=$root/standalone/v2-only.map"
+}
+build_package() {
+    local profile=$1 output=$2 stage="$work/stage" so doc ver lto depends
+    mkdir -p "$stage/System/Filesystems" "$stage/System/Resources/Documentation" "$stage/DEBIAN"
+    so="$stage/System/Filesystems/$module"
+    doc="$stage/System/Resources/Documentation/$repo.pdf"
+    ver=$version
+    lto=disabled
+    if [[ "$profile" == aggressive ]]; then
+        ver="$version+native1"; lto=enabled
+    fi
+    compile_module "$profile" "$so"
     bash "$root/standalone/embed-firmware.sh" "$so"
     inspect "$so"
     install -m 0644 "$root/docs/FAT12.pdf" "$doc"
@@ -119,6 +127,17 @@ verify_install() {
     printf 'Installed and verified %s (%s)\n' "$so" "$ver"
 }
 case "${1:-}" in
+compile)
+    [[ $# == 3 ]]
+    profile=$2
+    [[ "$profile" == portable || "$profile" == aggressive ]] || fail "Invalid build profile"
+    so=$(realpath -m "$3")
+    [[ "$(basename "$so")" == "$module" ]] || fail "Output must be named $module"
+    prepare_workspace
+    mkdir -p "$(dirname "$so")"
+    compile_module "$profile" "$so"
+    inspect "$so"
+    ;;
 release)
     [[ $# == 1 ]]
     prepare_workspace
@@ -166,5 +185,5 @@ install)
     as_root dpkg --install "$deb"
     verify_install "$ver" "$profile"
     ;;
-*) fail 'Usage: native-package.sh release | install [--profile portable|aggressive] [--build-only --output DIRECTORY]' ;;
+*) fail 'Usage: native-package.sh compile PROFILE OUTPUT | release | install [--profile portable|aggressive] [--build-only --output DIRECTORY]' ;;
 esac
