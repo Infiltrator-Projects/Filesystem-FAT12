@@ -251,33 +251,41 @@ static void repair_image(const char *mode,const char *path){
     clean(v);unmount(&d,v);v=mount(&h);clean(v);unmount(&d,v);save(path,d.bytes,d.size);free(d.bytes);
 }
 
-/* A volume too large for native 32 KiB clusters must be rejected before
- * any destructive write. A small backing allocation intentionally catches
- * unexpected physical I/O; the host advertises the requested large geometry. */
+/* Check every supported cluster size against the real on-disk BPB and
+ * exercise the extended 64 KiB profile without reducing legacy coverage. */
 static void native_cluster_limit(void){
     Disk d=disk(512,0);IfsFsHostRuntimeV2 h=host(&d,0);
-    h.volume_bytes=width==12?UINT64_C(268435456):UINT64_C(4294967296);
+    h.volume_bytes=UINT64_C(268435456);
     memset(d.bytes,0xa5,d.size);
-    int rc=vol->format(&h,width,"LIMIT",0);
+    int rc=vol->format(&h,12u,"LIMIT",0);
     assert(rc==IFS_FS_UNSUPPORTED && !d.writes);
     for(size_t i=0;i<d.size;i++)assert(d.bytes[i]==0xa5);
     free(d.bytes);
-    d=disk(512,0);h=host(&d,0);OK(vol->format(&h,width,"LIMIT",0));
-    Layout g=geometry(&d);assert(g.unit<=32768u);
-    free(d.bytes);
-    if(width==12){
-        for(unsigned i=0;i<2u;++i){
-            d=disk(i?4096u:512u,127u*1024u*1024u);
-            h=host(&d,0);
-            h.physical_sector_bytes=4096u;
-            OK(vol->format(&h,width,"LIMIT",0));
-            uint32_t variant=0;
-            OK(core->probe(&h,&variant));assert(variant==12u);
-            g=geometry(&d);assert(g.unit<=32768u);
-            free(d.bytes);
+    for(unsigned sector=512u;sector<=4096u;sector*=2u){
+        for(unsigned unit=sector;unit<=65536u;unit*=2u){
+            /* Keep well below marker-valued cluster IDs; test explicit
+             * allocation units on every representable logical sector. */
+            d=disk(sector,(size_t)4000u*unit+64u*1024u);
+            h=host(&d,0);h.physical_sector_bytes=4096u;
+            uint32_t options[7]={2u,0u,0u,0u,unit,512u,2u};
+            /* The 512-byte geometry needs smaller metadata slack. */
+            if(unit==512u){free(d.bytes);d=disk(sector,(size_t)4000u*unit+32u*1024u);h=host(&d,0);h.physical_sector_bytes=4096u;}
+            h.options_format_id="fat12";h.options_data=options;h.options_bytes=sizeof options;
+            OK(vol->format(&h,12u,"LIMIT",0));
+            Layout g=geometry(&d);assert(g.unit==unit&&g.clusters<4085u);
+            h.options_data=NULL;h.options_bytes=0;h.options_format_id=NULL;
+            uint32_t variant=0;OK(core->probe(&h,&variant));assert(variant==12u);
+            void *v=mount(&h);OK(core->create(v,"/LIMIT.BIN",IFS_FS_ENTRY_FILE));
+            unsigned n=unit+513u;uint8_t *data=malloc(n);assert(data);pattern(data,n,unit);
+            OK(core->write(v,"/LIMIT.BIN",0,data,n));payload(v,"/LIMIT.BIN",data,n);
+            clean(v);unmount(&d,v);v=mount(&h);payload(v,"/LIMIT.BIN",data,n);unmount(&d,v);
+            free(data);free(d.bytes);
         }
+        d=disk(sector,255u*1024u*1024u);h=host(&d,0);h.physical_sector_bytes=4096u;
+        OK(vol->format(&h,12u,"LIMIT",0));Layout g=geometry(&d);assert(g.unit==65536u);
+        free(d.bytes);
     }
-    puts("PASS: original FAT cluster ceiling and non-destructive geometry rejection");
+    puts("PASS: all FAT12 allocation units through 64 KiB, extended volume and non-destructive geometry rejection");
 }
 
 /* DOS mode must reject incompatible names before writes, including

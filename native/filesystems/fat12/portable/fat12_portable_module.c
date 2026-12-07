@@ -46,19 +46,9 @@ static int v2_leave_operation(int rc)
 /* Source-owned FatFs internal allocation-chain accessor. */
 extern DWORD ifs_fatfs_native_next_cluster(FIL *file, DWORD cluster);
 
-#if IFS_FATFS_ONLY != 12
-#error "The Common filesystem ABI pilot is owned by FAT12 only"
-#endif
 
-#if defined(IFS_FATFS_ONLY) && IFS_FATFS_ONLY == 12
 #define REQUIRED_FS FS_FAT12
 #define FS_ID "fat12"
-#elif defined(IFS_FATFS_ONLY) && IFS_FATFS_ONLY == 16
-#define REQUIRED_FS FS_FAT16
-#define FS_ID "fat16"
-#else
-#error "Compile one FAT12 or FAT16 standalone module only"
-#endif
 
 static IfsFatfsIo device;
 static FATFS volume;
@@ -255,11 +245,7 @@ static int attach(const IfsFatfsIo *io)
         f_mount(&volume, "0:", 1) != FR_OK ||
         volume.fs_type != REQUIRED_FS || volume.n_fatent<3u ||
         !mounted_bounds_valid() ||
-#if IFS_FATFS_ONLY == 12
         volume.n_fatent-2u>=4085u) {
-#else
-        volume.n_fatent-2u>=65525u) {
-#endif
         (void)f_mount(0, "0:", 0);
         bound = 0;
         return -1;
@@ -552,21 +538,14 @@ static int preview_matches_format(void)
     if (!preview_boot_seen || preview_boot[510]!=0x55u || preview_boot[511]!=0xaau ||
         bytes!=device.sector_bytes || !sectors_per_cluster ||
         (sectors_per_cluster & (sectors_per_cluster-1u)) ||
-        reserved!=1u || (uint64_t)bytes*sectors_per_cluster>32768u ||
+        reserved!=1u || (uint64_t)bytes*sectors_per_cluster>65536u ||
         !fats || !roots || !fat_sectors) return 0;
     if (!sectors) sectors=boot32(32u);
     root_sectors=((uint64_t)roots*32u+bytes-1u)/bytes;
     overhead=(uint64_t)reserved+(uint64_t)fats*fat_sectors+root_sectors;
     if (sectors<=overhead || sectors>device.partition_bytes/bytes) return 0;
     clusters=(sectors-overhead)/sectors_per_cluster;
-#if IFS_FATFS_ONLY == 12
     return clusters>32u && clusters<4085u;
-#else
-    /* FatFs classifies exactly 4085 clusters as FAT12, while Linux and
-     * EDK2 classify it as FAT16. Reject that ambiguous boundary BEFORE any
-     * format write instead of producing media our own driver cannot mount. */
-    return clusters>4085u && clusters<65525u;
-#endif
 }
 /* Determine the real allocation domain from the non-mutating formatter
  * preview, not from a nominal floppy or hard-disk size. Scan every data
@@ -621,15 +600,10 @@ static int format_mark_bad(const IfsFsHostRuntimeV2 *h,const uint8_t *bad,uint32
         for(uint32_t n=0;n<clusters;++n){
             if(!(bad[n/8u]&(1u<<(n%8u))))continue;
             uint32_t c=n+2u;
-#if IFS_FATFS_ONLY == 12
             uint32_t off=c+c/2u;
             if(off+2u>span){rc=IFS_FS_CORRUPT;goto done;}
             uint32_t old=fj_u16(table+off);
             fj_p16(table+off,c&1u?(old&15u)|0xff70u:(old&0xf000u)|0xff7u);
-#else
-            if(c*2u+2u>span){rc=IFS_FS_CORRUPT;goto done;}
-            fj_p16(table+c*2u,0xfff7u);
-#endif
         }
         rc=ifs_fs_host_write_bytes_v2(h,at,table,span);if(rc!=IFS_FS_OK)break;
         if(h->flush(h->context)){rc=IFS_FS_IO_ERROR;break;}
@@ -657,7 +631,7 @@ static int format_volume(const IfsFatfsIo *io,uint32_t cluster_bytes,const char 
     bound=1;
     if (!sector_valid() || f_setcp(short_codepage)!=FR_OK) goto done;
     if (cluster_bytes && (cluster_bytes<device.sector_bytes ||
-        cluster_bytes>32768u ||
+        cluster_bytes>65536u ||
         (cluster_bytes & (cluster_bytes-1u)))) goto done;
     /* Select the smallest valid allocation unit for the requested FAT
      * width. FatFs's unqualified default chooses FAT16 for large volumes
@@ -681,7 +655,7 @@ static int format_volume(const IfsFatfsIo *io,uint32_t cluster_bytes,const char 
         if (cluster_bytes) break;
         if (!candidate) candidate=device.sector_bytes;
         else {
-            if (candidate>=32768u) break;
+            if (candidate>=65536u) break;
             candidate*=2u;
         }
     }
@@ -900,7 +874,7 @@ static int common_select_codepage(const IfsFsHostRuntimeV2 *host,uint32_t *forma
              * the native default rather than silently rewriting a choice. */
             uint32_t unit=options[4],roots=options[5],copies=options[6];
             uint32_t sector=host->logical_sector_bytes;
-            if((unit && (unit<sector || unit>32768u || (unit&(unit-1u)))) ||
+            if((unit && (unit<sector || unit>65536u || (unit&(unit-1u)))) ||
                (roots && (roots>32768u || roots%(sector/32u))) || copies>4u)
                 return IFS_FS_INVALID;
             format_geometry[0]=unit;format_geometry[1]=roots;format_geometry[2]=copies;
@@ -1073,7 +1047,6 @@ static int primary_header_status(const IfsFsHostRuntimeV2 *h,const IfsClassicFat
     uint8_t boot[512],raw[4];
     int rc=ifs_fs_host_read_bytes_v2(h,0,boot,sizeof boot);if(rc!=IFS_FS_OK)return rc;
     rc=ifs_fs_host_read_bytes_v2(h,g->fat_offset,raw,sizeof raw);if(rc!=IFS_FS_OK)return rc;
-#if IFS_FATFS_ONLY == 12
     uint8_t media=boot[21];
     if(!fj_u16(boot+11)){
         switch(g->total_sectors){
@@ -1086,9 +1059,6 @@ static int primary_header_status(const IfsFsHostRuntimeV2 *h,const IfsClassicFat
     }
     *bad=raw[0]!=media || (raw[1]&15u)!=15u ||
          (((unsigned)raw[1]>>4)|((unsigned)raw[2]<<4))<0xff8u;
-#else
-    *bad=raw[0]!=boot[21] || raw[1]!=0xffu || (fj_u16(raw+2)|0xc000u)<0xfff8u;
-#endif
     return IFS_FS_OK;
 }
 static int common_mount(const IfsFsHostRuntimeV2 *host, void **context,
@@ -1940,9 +1910,10 @@ static const IfsFsDefragOpsV2 common_v2_defrag={
     .recover=guarded_fr_recover,.release_plan=guarded_fr_release
 };
 
-/* Native FORMAT limits allocation units to 32 KiB. Advertise a conservative
- * whole-MiB upper bound that fits below 4085 data clusters at every
- * supported logical sector size, including filesystem metadata overhead. */
+/* FAT12 supports power-of-two allocation units through 64 KiB. The
+ * Common V2 profile advertises the largest whole-MiB default volume below
+ * the 4085-cluster boundary; the native format preview checks exact BPB
+ * geometry including reserved sectors, FAT copies and root directory. */
 static int default_format_profile(IfsFsFormatProfileV2 *p)
 {
     if(!p || p->structure_bytes<sizeof(*p))return IFS_FS_INVALID;
@@ -1952,7 +1923,7 @@ static int default_format_profile(IfsFsFormatProfileV2 *p)
         .layout=IFS_FS_LAYOUT_MULTI_EXTENT,
         .minimum_bytes=131ull*512u, /* 33 clusters, default root and reserved region */
         .recommended_bytes=1474560u, /* original 1.44 MiB floppy */
-        .maximum_bytes=127ull*1024u*1024u
+        .maximum_bytes=255ull*1024u*1024u
     };
     return IFS_FS_OK;
 }
