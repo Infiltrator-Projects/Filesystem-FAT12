@@ -64,3 +64,7 @@ The replacement model in tests/qualify_fat.c and rewritten independent canonical
 ## Implementation completion
 
 **Implementation complete — [v1.0.0 published](https://github.com/Infiltrator-Projects/Filesystem-FAT12/releases/tag/v1.0.0).** The release contains the amd64 DEB and source-first native RUN; subsequent changes and additional test scope require separate qualification. Native FAT12 and applicable Common V2 operations define the scope. The rename wrapper preserves native FatFs errors, host read failures, invalid ancestry and corrupt directory chains; an existing destination is not replaced. The padded-table maintenance changes retain the BPB-defined physical mirror stride while bounding working storage to the live allocation domain. No POSIX links, sparse files, journalling, snapshots or Unix permissions are required. Physical qualification and further optimisation do not extend the implementation scope.
+
+### Native installation boundary
+
+The released RUN executes the revision-pinned shell packager. Compilation and packaging use `/Temporary`; no Python interpreter, profiling workload, functional test executable or test-media creation runs during installation. Native optimisation retains `-O3`, native CPU tuning and LTO; PGO is disabled because it requires execution of a training workload. CI separately qualifies the actual package and provider. The existing Python qualification tools are development-only.
