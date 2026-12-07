@@ -100,7 +100,7 @@ case "$1" in
             "$engine_dir/fat_io.c" "$engine_dir/fat_journal.c"
             "$engine_dir/fat_relocation.c" "$engine_dir/fat_volume.c"
             "$engine_dir/fat_defrag_module.c")
-        for name in fat32_module.c fat32_module.h fatfs_libc.c; do
+        for name in fat12_fat32_module.c fat12_fat32_module.h fat12_fatfs_libc.c; do
             path="$source_dir/$name"
             [[ -f "$path" && ! -L "$path" ]] || fatal "unsafe FAT32 source: $path"
             [[ "$(stat -c %u -- "$path")" == 0 ]] || fatal "FAT32 source is not root-owned: $path"
@@ -122,7 +122,7 @@ case "$1" in
             -D_GNU_SOURCE -D_FILE_OFFSET_BITS=64 -DIFS_FAT_DEFRAG_BITS=32 \
             -I "$source_dir" -I "$engine_dir" -I "$engine_dir/host" \
             -I "$engine_dir/include" -o "$temporary" \
-            "$source_dir/fat32_module.c" "$source_dir/fatfs_libc.c" \
+            "$source_dir/fat12_fat32_module.c" "$source_dir/fat12_fatfs_libc.c" \
             "${engine_sources[@]}" ||
             fatal "FAT32 compilation failed; old module unchanged"
         check_module "$temporary"

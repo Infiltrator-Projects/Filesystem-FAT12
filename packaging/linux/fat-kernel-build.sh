@@ -16,7 +16,7 @@ self_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 source_dir="$self_dir/../Sources/fat/kernel"
 # Also support running the same helper directly from the source checkout.
 if [[ ! -f "$source_dir/Makefile.variants" ]]; then
-    source_dir="$self_dir/../../native/filesystems/fat/linux"
+    source_dir="$self_dir/../../native/filesystems/fat12/linux"
 fi
 test -f "$source_dir/Makefile.variants"
 test -f "$kernel/Makefile"

@@ -122,7 +122,7 @@
 /   2: Enable LFN with dynamic working buffer on the STACK.
 /   3: Enable LFN with dynamic working buffer on the HEAP.
 /
-/  To enable the LFN, ffunicode.c needs to be added to the project. The LFN feature
+/  To enable the LFN, fat12_unicode.c needs to be added to the project. The LFN feature
 /  requiers certain internal working buffer occupies (FF_MAX_LFN + 1) * 2 bytes and
 /  additional (FF_MAX_LFN + 44) / 15 * 32 bytes when exFAT is enabled.
 /  The FF_MAX_LFN defines size of the working buffer in UTF-16 code unit and it can
@@ -312,7 +312,7 @@
 
 /* Zephyr specific configuration override */
 /* The ZEPHYR_CONFIG_OVERRIDE should be given header file name that will contain
-/  series of undefs and redefinitions of the FF_ identifiers from the ffconf.h
+/  series of undefs and redefinitions of the FF_ identifiers from the fat12_config.h
 /  it needs to override
 */
 #ifdef ZEPHYR_CONFIG_OVERRIDE

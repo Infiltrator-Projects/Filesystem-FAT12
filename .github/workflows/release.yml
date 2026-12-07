@@ -18,7 +18,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: Reject prohibited FUSE before installing any build dependencies
         run: |
-          if git grep -nEi '(^|[^[:alnum:]_])fuse_(main|mount|new|loop)[[:space:]]*\(' -- native/filesystems/fat/portable native/filesystems/fat/module; then exit 1; fi
+          if git grep -nEi '(^|[^[:alnum:]_])fuse_(main|mount|new|loop)[[:space:]]*\(' -- native/filesystems/fat12/portable native/filesystems/fat12/module; then exit 1; fi
   qualify:
     needs: no-fuse
     runs-on: ubuntu-24.04

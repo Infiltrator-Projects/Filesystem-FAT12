@@ -20,8 +20,8 @@
 
 
 #include <string.h>
-#include "ff.h"			/* Basic definitions and declarations of API */
-#include "diskio.h"		/* Declarations of MAI */
+#include "fat12_engine.h"			/* Basic definitions and declarations of API */
+#include "fat12_diskio.h"		/* Declarations of MAI */
 
 /*--------------------------------------------------------------------------
 
@@ -30,7 +30,7 @@
 ---------------------------------------------------------------------------*/
 
 #if FF_DEFINED != 80386	/* Revision ID */
-#error Wrong include file (ff.h).
+#error Wrong include file (fat12_engine.h).
 #endif
 
 

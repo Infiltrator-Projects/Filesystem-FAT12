@@ -59,7 +59,7 @@ inspect() {
 compile_module() {
     local profile=$1 so=$2
     bash "$root/standalone/prepare-common.sh"
-    local base="$root/native/filesystems/fat"
+    local base="$root/native/filesystems/fat12"
     flags=(
         -std=c11 -fPIC -mno-red-zone -fno-stack-protector -fno-builtin
         -fno-tree-loop-distribute-patterns -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0
@@ -73,8 +73,8 @@ compile_module() {
     fi
     "${CC:-cc}" "${flags[@]}" -I "$base/module" -I "$base/portable" -I "$root/native/include" \
         -I "$root/src/infiltratr-common/include" -nostdlib -shared -Wl,-Bsymbolic \
-        -Wl,-z,defs -Wl,-z,relro -Wl,-z,now -o "$so" "$base/module/classic_fat_module.c" \
-        "$base/portable/"{fatfs_module.c,ff.c,ffunicode.c,fatfs_libc.c} \
+        -Wl,-z,defs -Wl,-z,relro -Wl,-z,now -o "$so" "$base/module/fat12_classic_module.c" \
+        "$base/portable/"{fat12_portable_module.c,fat12_engine.c,fat12_unicode.c,fat12_fatfs_libc.c} \
         "-Wl,--version-script=$root/standalone/v2-only.map"
 }
 build_package() {
