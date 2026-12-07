@@ -4,8 +4,8 @@
 # This helper writes one output file; it does not install or load it.
 set -euo pipefail
 
-if [[ $# -lt 2 || $# -gt 3 || ( $1 != 12 && $1 != 16 ) ]]; then
-    echo "Usage: fat-kernel-build 12|16 OUTPUT_DIRECTORY [KERNEL_BUILD_DIRECTORY]" >&2
+if [[ $# -lt 2 || $# -gt 3 || $1 != 12 ]]; then
+    echo "Usage: fat-kernel-build 12 OUTPUT_DIRECTORY [KERNEL_BUILD_DIRECTORY]" >&2
     exit 2
 fi
 bits=$1
@@ -13,7 +13,7 @@ output=$(cd -- "$2" && pwd -P)
 kernel=${3:-/lib/modules/$(uname -r)/build}
 kernel=$(cd -- "$kernel" && pwd -P)
 self_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
-source_dir="$self_dir/../Sources/fat/kernel"
+source_dir="$self_dir/../Sources/fat12/kernel"
 # Also support running the same helper directly from the source checkout.
 if [[ ! -f "$source_dir/Makefile.variants" ]]; then
     source_dir="$self_dir/../../native/filesystems/fat12/linux"

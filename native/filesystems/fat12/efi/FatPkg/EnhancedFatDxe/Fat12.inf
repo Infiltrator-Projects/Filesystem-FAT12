@@ -33,26 +33,26 @@
 #
 
 [Sources]
-  DirectoryCache.c
-  DiskCache.c
-  FileName.c
-  Hash.c
-  DirectoryManage.c
-  ComponentName.c
-  FatFileSystem.h
-  Fat.h
-  ReadWrite.c
-  OpenVolume.c
-  Open.c
-  Misc.c
-  Init.c
-  Info.c
-  FileSpace.c
-  Flush.c
-  Fat.c
-  Delete.c
-  Data.c
-  UnicodeCollation.c
+  fat12_efi_DirectoryCache.c
+  fat12_efi_DiskCache.c
+  fat12_efi_FileName.c
+  fat12_efi_Hash.c
+  fat12_efi_DirectoryManage.c
+  fat12_efi_ComponentName.c
+  fat12_efi_FatFileSystem.h
+  fat12_efi_Fat.h
+  fat12_efi_ReadWrite.c
+  fat12_efi_OpenVolume.c
+  fat12_efi_Open.c
+  fat12_efi_Misc.c
+  fat12_efi_Init.c
+  fat12_efi_Info.c
+  fat12_efi_FileSpace.c
+  fat12_efi_Flush.c
+  fat12_efi_Fat.c
+  fat12_efi_Delete.c
+  fat12_efi_Data.c
+  fat12_efi_UnicodeCollation.c
 
 [Packages]
   MdePkg/MdePkg.dec
