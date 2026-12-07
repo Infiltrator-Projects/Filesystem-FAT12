@@ -265,6 +265,18 @@ static void native_cluster_limit(void){
     d=disk(512,0);h=host(&d,0);OK(vol->format(&h,width,"LIMIT",0));
     Layout g=geometry(&d);assert(g.unit<=32768u);
     free(d.bytes);
+    if(width==12){
+        for(unsigned i=0;i<2u;++i){
+            d=disk(i?4096u:512u,127u*1024u*1024u);
+            h=host(&d,0);
+            h.physical_sector_bytes=4096u;
+            OK(vol->format(&h,width,"LIMIT",0));
+            uint32_t variant=0;
+            OK(core->probe(&h,&variant));assert(variant==12u);
+            g=geometry(&d);assert(g.unit<=32768u);
+            free(d.bytes);
+        }
+    }
     puts("PASS: original FAT cluster ceiling and non-destructive geometry rejection");
 }
 

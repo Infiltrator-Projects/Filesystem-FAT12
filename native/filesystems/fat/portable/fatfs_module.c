@@ -1940,9 +1940,9 @@ static const IfsFsDefragOpsV2 common_v2_defrag={
     .recover=guarded_fr_recover,.release_plan=guarded_fr_release
 };
 
-/* The 255 MiB FAT12 corpus profile deliberately fixes 64 KiB clusters.
- * Smaller FAT12 volumes remain supported by the native FORMAT callback;
- * this profile describes the geometry which supports the full corpus. */
+/* Native FORMAT limits allocation units to 32 KiB. Advertise a conservative
+ * whole-MiB upper bound that fits below 4085 data clusters at every
+ * supported logical sector size, including filesystem metadata overhead. */
 static int default_format_profile(IfsFsFormatProfileV2 *p)
 {
     if(!p || p->structure_bytes<sizeof(*p))return IFS_FS_INVALID;
@@ -1952,9 +1952,7 @@ static int default_format_profile(IfsFsFormatProfileV2 *p)
         .layout=IFS_FS_LAYOUT_MULTI_EXTENT,
         .minimum_bytes=131ull*512u, /* 33 clusters, default root and reserved region */
         .recommended_bytes=1474560u, /* original 1.44 MiB floppy */
-        /* The upper bound depends on the selected logical sector and
-         * cluster geometry; the formatter checks the exact BPB. */
-        .maximum_bytes=0u
+        .maximum_bytes=127ull*1024u*1024u
     };
     return IFS_FS_OK;
 }
