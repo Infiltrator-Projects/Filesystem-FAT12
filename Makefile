@@ -8,7 +8,7 @@ all:
 check:
 	$(PYTHON) standalone/build.py --profile portable --output build/$(MODULE) --check
 release:
-	$(PYTHON) standalone/release.py release
+	bash standalone/native-package.sh release
 clean:
 	rm -rf build dist
 

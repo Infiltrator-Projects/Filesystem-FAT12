@@ -52,9 +52,14 @@ jobs:
         run: make interoperability
       - name: Compile the GitHub source archive against the canonical Common revision
         run: bash tests/source-archive.sh
+      - name: Enforce installer-only architecture
+        run: |
+          bash -n standalone/native-package.sh standalone/native-run.sh.in
+          ! grep -En 'python[23]?|/tmp([/"]|$)|ctest|fprofile-(generate|use)|qualify_fat|--check([[:space:]]|$)' standalone/native-package.sh standalone/native-run.sh.in
+          grep -F /Temporary standalone/native-package.sh standalone/native-run.sh.in
       - name: Build the DEB and native source installer
         run: |
-          make release
+          bash standalone/native-package.sh release
           bootstrap="$(find dist -maxdepth 1 -type f -name '*.run' -print -quit)"
           test -s "$bootstrap"
           test "$(wc -c < "$bootstrap")" -lt 8192
@@ -72,6 +77,7 @@ jobs:
           sudo bash dist/*.run --profile aggressive
           version=$(cat VERSION)
           test "$(dpkg-query -W -f='${Version}' infiltrator-filesystem-fat12)" = "${version}+native1"
+          build/qualify_fat /System/Filesystems/FAT12.so 12 --check
           python3 standalone/build.py --profile portable --output build/FAT12.so --check
           python3 - <<'PY'
           from pathlib import Path
@@ -86,7 +92,7 @@ jobs:
           report = subprocess.check_output(["dpkg-query", "-s", "infiltrator-filesystem-fat12"], text=True)
           fields = dict(line.split(": ", 1) for line in report.splitlines() if ": " in line)
           assert fields["X-Infiltrator-Native-Profile"] == "aggressive"
-          assert fields["X-Infiltrator-PGO"] == "trained-two-pass"
+          assert fields["X-Infiltrator-PGO"] == "disabled"
           assert fields["X-Infiltrator-LTO"] == "enabled"
           assert fields["X-Infiltrator-Source-Revision"] == os.environ["GITHUB_SHA"]
           assert "-O3 -march=native -mtune=native -flto=auto" in fields["X-Infiltrator-Cflags"]
