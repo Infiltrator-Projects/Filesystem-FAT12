@@ -315,4 +315,9 @@ BT /F2 22 Tf 43 784 Td (FAT12 - technical reference) Tj ET
 0.08 0.14 0.20 rg BT /F3 10 Tf 43 448 Td (Native FAT12 supported profiles only. Physical power loss, unqualified OEM) Tj ET
 0.08 0.14 0.20 rg BT /F3 10 Tf 43 434 Td (variants and actual consumer deployment remain separate. Generic amd64 DEB and) Tj ET
 0.08 0.14 0.20 rg BT /F3 10 Tf 43 420 Td (source-first native RUN; no production kernel or FUSE path.) Tj ET
+0.08 0.14 0.20 rg BT /F2 14 Tf 43 370 Td (Version 1.0.4 - native incremental relocation) Tj ET
+0.08 0.14 0.20 rg BT /F3 10 Tf 43 345 Td (Dependency-ordered relocation uses standard FAT metadata and durable writes.) Tj ET
+0.08 0.14 0.20 rg BT /F3 10 Tf 43 331 Td (Experimental private journal creation and replay have been removed.) Tj ET
+0.08 0.14 0.20 rg BT /F3 10 Tf 43 317 Td (No private on-disk format extension is required for relocation.) Tj ET
+0.08 0.14 0.20 rg BT /F3 10 Tf 43 303 Td (FAT is not transactional; abrupt power loss can still require native repair.) Tj ET
 0.2 0.3 0.4 rg BT /F1 9 Tf 43 32 Td (Version @VERSION@ | FAT12 | 13 / 13) Tj ET
