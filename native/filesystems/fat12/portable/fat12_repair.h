@@ -46,18 +46,18 @@ static int fr_repair_entry(void *context,const uint8_t *e,uint32_t sector,uint32
 {
     FrRepair *p=context;
     if(fr_cancel(p->host))return IFS_FS_BUSY;
-    uint32_t c=fj_u16(e+26);
+    uint32_t c=fat12_meta_u16(e+26);
     if(e[11]&0x10u){
         if(!p->directories)return IFS_FS_OK;
         /* Directory size is not stored in classic FAT. Stage the
          * correction only after the ordinary ownership walk can prove
          * that this is a unique, valid directory chain. */
-        if(fj_u32(e+28) || fj_u16(e+20)){
+        if(fat12_meta_u32(e+28) || fat12_meta_u16(e+20)){
             FrRepairEntry *patch=p->host->allocate(p->host->context,sizeof(*patch));
             if(!patch)return IFS_FS_NO_MEMORY;
             patch->sector=sector;patch->offset=offset;
             memcpy(patch->before,e,32);memcpy(patch->after,e,32);
-            fj_p16(patch->after+20,0);fj_p32(patch->after+28,0);
+            fat12_meta_p16(patch->after+20,0);fat12_meta_p32(patch->after+28,0);
             patch->next=p->patches;p->patches=patch;++p->changes;
         }
         /* Repair only a chain whose directory owner is established.
@@ -91,7 +91,7 @@ static int fr_repair_entry(void *context,const uint8_t *e,uint32_t sector,uint32
     }
     if(p->directories)return IFS_FS_OK;
     if(p->file_id==UINT32_MAX-1u)return IFS_FS_UNSUPPORTED;
-    const uint32_t id=++p->file_id,size=fj_u32(e+28),unit=p->g->cluster_bytes;
+    const uint32_t id=++p->file_id,size=fat12_meta_u32(e+28),unit=p->g->cluster_bytes;
     const uint32_t needed=size/unit+(size%unit!=0u);
     uint32_t count=0u,previous=0u,first=c;
     /* A repeated source cluster is a loop. A shared regular-file
@@ -123,14 +123,14 @@ static int fr_repair_entry(void *context,const uint8_t *e,uint32_t sector,uint32
     uint32_t bytes=size;
     if(count<needed)bytes=count*unit;
     if(!count)first=0u;
-    if(first!=fj_u16(e+26) || bytes!=size || fj_u16(e+20)){
+    if(first!=fat12_meta_u16(e+26) || bytes!=size || fat12_meta_u16(e+20)){
         FrRepairEntry *patch=p->host->allocate(p->host->context,sizeof(*patch));
         if(!patch)return IFS_FS_NO_MEMORY;
         patch->sector=sector;patch->offset=offset;
         memcpy(patch->before,e,32u);memcpy(patch->after,e,32u);
-        fj_p16(patch->after+20u,0u);
-        fj_p16(patch->after+26u,(uint16_t)first);
-        fj_p32(patch->after+28u,bytes);
+        fat12_meta_p16(patch->after+20u,0u);
+        fat12_meta_p16(patch->after+26u,(uint16_t)first);
+        fat12_meta_p32(patch->after+28u,bytes);
         patch->next=p->patches;p->patches=patch;++p->changes;
     }
     return IFS_FS_OK;
@@ -140,8 +140,8 @@ static int fr_repair_chains(void *context,uint64_t *repaired)
     const IfsFsHostRuntimeV2 *h=&common_session.host;
     IfsClassicFatVolume g;
     int rc=fr_geometry(h,&g);if(rc!=IFS_FS_OK)return rc;
-    if(!fj_media_writable(h,&g))return IFS_FS_ACCESS;
-    uint32_t bytes=fj_live_span(&g,g.cluster_count+2u);
+    if(!fat12_meta_media_writable(h,&g))return IFS_FS_ACCESS;
+    uint32_t bytes=fat12_meta_live_span(&g,g.cluster_count+2u);
     uint32_t limit=g.cluster_count+2u;
     uint8_t *fat=h->allocate(h->context,bytes),*after=h->allocate(h->context,bytes);
     uint32_t *owners=h->allocate(h->context,(size_t)limit*sizeof(*owners));
@@ -158,15 +158,15 @@ static int fr_repair_chains(void *context,uint64_t *repaired)
     memset(clones,0,(size_t)limit*sizeof(*clones));
     rc=ifs_fs_host_read_bytes_v2(h,g.fat_offset,fat,bytes);if(rc!=IFS_FS_OK)goto done;
     for(uint32_t copy=1u;copy<g.fat_copies;++copy){
-        rc=ifs_fs_host_read_bytes_v2(h,g.fat_offset+(uint64_t)copy*fj_table_span(&g),after,bytes);
+        rc=ifs_fs_host_read_bytes_v2(h,g.fat_offset+(uint64_t)copy*fat12_meta_table_span(&g),after,bytes);
         if(rc!=IFS_FS_OK)goto done;
         for(uint32_t c=0u;c<limit;++c)
             if(fr_entry(fat,c)!=fr_entry(after,c)){rc=IFS_FS_CORRUPT;goto done;}
     }
     memcpy(after,fat,bytes);
-    rc=fj_walk_directories_mode(h,&g,after,fr_repair_entry,&p,1);if(rc!=IFS_FS_OK)goto done;
+    rc=fat12_meta_walk_directories_mode(h,&g,after,fr_repair_entry,&p,1);if(rc!=IFS_FS_OK)goto done;
     p.directories=0;
-    rc=fj_walk_directories_mode(h,&g,after,fr_repair_entry,&p,1);if(rc!=IFS_FS_OK)goto done;
+    rc=fat12_meta_walk_directories_mode(h,&g,after,fr_repair_entry,&p,1);if(rc!=IFS_FS_OK)goto done;
     /* Do not discard unowned allocation. Leave it intact for the
      * orphan graph pass after the live namespace has been corrected. */
     if(!p.changes){rc=IFS_FS_OK;goto done;}
@@ -174,7 +174,7 @@ static int fr_repair_chains(void *context,uint64_t *repaired)
      * No caller operation can interleave with this exclusive lease. */
     uint8_t block[4096],verify[4096];
     for(FrRepairEntry *q=p.patches;q;q=q->next){
-        rc=fj_read(h,&g,q->sector,block);if(rc!=IFS_FS_OK)goto done;
+        rc=fat12_meta_read(h,&g,q->sector,block);if(rc!=IFS_FS_OK)goto done;
         if(memcmp(block+q->offset,q->before,32u)){rc=IFS_FS_CORRUPT;goto done;}
     }
     if(fr_cancel(h)){rc=IFS_FS_BUSY;goto done;}
@@ -195,18 +195,18 @@ static int fr_repair_chains(void *context,uint64_t *repaired)
         if(memcmp(payload,readback,g.cluster_bytes)){rc=IFS_FS_IO_ERROR;goto fault;}
         copied=1;
     }
-    if(copied){rc=fj_flush(h);if(rc!=IFS_FS_OK)goto fault;}
+    if(copied){rc=fat12_meta_flush(h);if(rc!=IFS_FS_OK)goto fault;}
     /* Publish allocation corrections before matching directory records.
      * Interrupted publication can leave recoverable orphan allocation.
      * Existing payload, filenames and unselected metadata are preserved. */
     rc=fr_foreign_fat(h,&g,fat,after);if(rc!=IFS_FS_OK)goto fault;
     for(FrRepairEntry *q=p.patches;q;q=q->next){
-        rc=fj_read(h,&g,q->sector,block);if(rc!=IFS_FS_OK)goto fault;
+        rc=fat12_meta_read(h,&g,q->sector,block);if(rc!=IFS_FS_OK)goto fault;
         if(memcmp(block+q->offset,q->before,32u)){rc=IFS_FS_CORRUPT;goto fault;}
         memcpy(block+q->offset,q->after,32u);
-        rc=fj_write(h,&g,q->sector,block);if(rc!=IFS_FS_OK)goto fault;
-        rc=fj_flush(h);if(rc!=IFS_FS_OK)goto fault;
-        rc=fj_read(h,&g,q->sector,verify);if(rc!=IFS_FS_OK)goto fault;
+        rc=fat12_meta_write(h,&g,q->sector,block);if(rc!=IFS_FS_OK)goto fault;
+        rc=fat12_meta_flush(h);if(rc!=IFS_FS_OK)goto fault;
+        rc=fat12_meta_read(h,&g,q->sector,verify);if(rc!=IFS_FS_OK)goto fault;
         if(memcmp(block,verify,g.bytes_per_sector)){rc=IFS_FS_IO_ERROR;goto fault;}
     }
     if(attach(&transport)!=0){rc=IFS_FS_IO_ERROR;goto fault;}
@@ -315,7 +315,7 @@ static int fr_retire(const IfsFsMediaTargetV2 *target,uint64_t at,uint64_t lengt
         return IFS_FS_ACCESS;
     IfsClassicFatVolume g;
     int rc=fr_geometry(h,&g);if(rc!=IFS_FS_OK)return rc;
-    if(!fj_media_writable(h,&g))return IFS_FS_ACCESS;
+    if(!fat12_meta_media_writable(h,&g))return IFS_FS_ACCESS;
     const uint64_t end=g.data_offset+(uint64_t)g.cluster_count*g.cluster_bytes;
     if(at<g.data_offset || at>end || length>end-at ||
        at%h->physical_sector_bytes || length%h->physical_sector_bytes)return IFS_FS_INVALID;
@@ -333,7 +333,7 @@ static int fr_retire(const IfsFsMediaTargetV2 *target,uint64_t at,uint64_t lengt
     if(rc!=IFS_FS_OK)return rc;
     if(closed!=IFS_FS_OK)return closed;
     if(errors)return IFS_FS_CORRUPT;
-    uint32_t bytes=fj_live_span(&g,g.cluster_count+2u);
+    uint32_t bytes=fat12_meta_live_span(&g,g.cluster_count+2u);
     uint8_t *fat=h->allocate(h->context,bytes),*after=h->allocate(h->context,bytes);
     rc=IFS_FS_NO_MEMORY;
     if(!fat || !after)goto done;

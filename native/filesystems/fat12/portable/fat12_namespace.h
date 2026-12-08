@@ -60,10 +60,10 @@ static int ns_cancel(const NsScan *s)
 static unsigned ns_next(const NsScan *s,unsigned c)
 {
 #if IFS_FATFS_ONLY == 12
-    unsigned n=fj_u16(s->fat+c+c/2u);
+    unsigned n=fat12_meta_u16(s->fat+c+c/2u);
     return c&1u?n>>4:n&0xfffu;
 #else
-    return fj_u16(s->fat+2u*c);
+    return fat12_meta_u16(s->fat+2u*c);
 #endif
 }
 static unsigned ns_eoc(void)
@@ -237,7 +237,7 @@ static int ns_finish_lfn(NsState *d,const uint8_t *alias)
     static const unsigned offsets[]={1,3,5,7,9,14,16,18,20,22,24,28,30};
     unsigned length=0,ended=0,high=0;
     for(unsigned j=d->count;j>0;--j)for(unsigned k=0;k<13;++k){
-        unsigned u=fj_u16(d->lfn[j-1].raw+offsets[k]);
+        unsigned u=fat12_meta_u16(d->lfn[j-1].raw+offsets[k]);
         if(ended){if(u!=0xffffu)return ns_discard_lfn(d);continue;}
         if(!u){if(high)return ns_discard_lfn(d);ended=1;continue;}
         if(u==0xffffu || u<32u || u=='"' || u=='*' || u=='/' || u==':' ||
@@ -250,10 +250,10 @@ static int ns_finish_lfn(NsState *d,const uint8_t *alias)
     if(!length || high)return ns_discard_lfn(d);
     for(unsigned j=0;j<d->count;++j){
         const uint8_t *raw=d->lfn[j].raw;
-        if(raw[12] || fj_u16(raw+26) || raw[13]!=sum){
+        if(raw[12] || fat12_meta_u16(raw+26) || raw[13]!=sum){
             ++d->s->errors;
             uint8_t fixed[32];memcpy(fixed,raw,32);
-            fixed[12]=0;fixed[13]=(uint8_t)sum;fj_p16(fixed+26,0);
+            fixed[12]=0;fixed[13]=(uint8_t)sum;fat12_meta_p16(fixed+26,0);
             int rc=ns_stage(d->s,d->lfn[j].at,raw,fixed);if(rc!=IFS_FS_OK)return rc;
         }
     }
@@ -280,16 +280,16 @@ static int ns_dot(NsState *d,const uint8_t *e,uint64_t at)
     unsigned slot=(unsigned)d->ordinal,expected=slot?d->dir.parent:d->dir.self;
     const char *name=slot?"..         ":".          ";
     int named=!memcmp(e,name,11);
-    if(named && e[11]==0x10u && !fj_u16(e+20) &&
-       fj_u16(e+26)==expected && !fj_u32(e+28))return IFS_FS_OK;
+    if(named && e[11]==0x10u && !fat12_meta_u16(e+20) &&
+       fat12_meta_u16(e+26)==expected && !fat12_meta_u32(e+28))return IFS_FS_OK;
     ++d->s->errors;
     /* Only correct the expected entry or an unused slot. Moving a live
      * unrelated entry requires more namespace evidence than this pass has. */
     if(!named && e[0] && e[0]!=0xe5u){d->s->ambiguous=1;return IFS_FS_OK;}
     uint8_t fixed[32];
     if(named)memcpy(fixed,e,32);else memset(fixed,0,32);
-    memcpy(fixed,name,11);fixed[11]=0x10u;fj_p16(fixed+20,0);
-    fj_p16(fixed+26,expected);fj_p32(fixed+28,0);
+    memcpy(fixed,name,11);fixed[11]=0x10u;fat12_meta_p16(fixed+20,0);
+    fat12_meta_p16(fixed+26,expected);fat12_meta_p32(fixed+28,0);
     return ns_stage(d->s,at,e,fixed);
 }
 static int ns_record(NsState *d,const uint8_t *e,uint64_t at,int prepass)
@@ -307,7 +307,7 @@ static int ns_record(NsState *d,const uint8_t *e,uint64_t at,int prepass)
     if(e[11]==0x0fu)return ns_lfn(d,e,at);
     if(e[11]&8u){
         int rc=ns_discard_lfn(d);if(rc!=IFS_FS_OK)return rc;
-        if(fj_u16(e+20) || fj_u16(e+26) || fj_u32(e+28)){
+        if(fat12_meta_u16(e+20) || fat12_meta_u16(e+26) || fat12_meta_u32(e+28)){
             ++s->errors;s->ambiguous=1;return IFS_FS_OK;
         }
         if(d->dir.self || e[11]!=8u || !ns_label_valid(e) || s->labels){
@@ -324,7 +324,7 @@ static int ns_record(NsState *d,const uint8_t *e,uint64_t at,int prepass)
      * visited in this pass. The complete prepass table is reserved for
      * collision-free repair aliases. */
     if(e[11]&0x10u){
-        unsigned child=fj_u16(e+26);
+        unsigned child=fat12_meta_u16(e+26);
         if(child<2u || child>=s->limit || s->queued>=s->limit || ns_seen(s,child)){
             ++s->errors;s->ambiguous=1;
         }else{return ns_enqueue(s,child,d->dir.self);}
@@ -416,7 +416,7 @@ static int ns_scan(void *context,int repair,uint64_t *errors)
         if(rc!=IFS_FS_OK)goto done;
     }
     if(!s.labels)memcpy(s.root_label,"NO NAME    ",11);
-    if(fj_u16(s.boot+11)==s.g.bytes_per_sector && s.boot[38]==0x29u && memcmp(s.boot+43,s.root_label,11)){
+    if(fat12_meta_u16(s.boot+11)==s.g.bytes_per_sector && s.boot[38]==0x29u && memcmp(s.boot+43,s.root_label,11)){
         ++s.errors;
         uint8_t fixed[32];memcpy(fixed,s.boot+32,32);memcpy(fixed+11,s.root_label,11);
         rc=ns_stage(&s,32,s.boot+32,fixed);if(rc!=IFS_FS_OK)goto done;
@@ -436,7 +436,7 @@ static int ns_scan(void *context,int repair,uint64_t *errors)
     if(detach()!=0){rc=IFS_FS_IO_ERROR;goto fault;}
     for(NsPatch *p=s.patches;p;p=p->next){
         rc=ifs_fs_host_write_bytes_v2(h,p->at,p->after,32);if(rc!=IFS_FS_OK)goto fault;
-        rc=fj_flush(h);if(rc!=IFS_FS_OK)goto fault;
+        rc=fat12_meta_flush(h);if(rc!=IFS_FS_OK)goto fault;
         rc=ifs_fs_host_read_bytes_v2(h,p->at,raw,32);if(rc!=IFS_FS_OK)goto fault;
         if(memcmp(raw,p->after,32)){rc=IFS_FS_IO_ERROR;goto fault;}
     }
