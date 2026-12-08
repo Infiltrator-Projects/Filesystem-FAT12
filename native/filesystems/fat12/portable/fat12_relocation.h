@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
- * Standard FAT12 native relocation. Dependency paths move directly into
- * free targets; a cycle uses reusable scratch. Directory chains stay pinned.
+ * Standard FAT12 native relocation. Adaptive range splices move directly into
+ * free targets; cycles use reusable scratch ranges. Directory chains stay pinned.
  * Copy/verify, publish replacement, switch live pointer, reclaim old space.
  * No new proprietary journal records. Ordinary FAT is not atomic across
  * arbitrary torn sector writes.
@@ -214,96 +214,8 @@ static FatRelocPlan *fr_token(void *context,void *token)
        (uintptr_t)token!=common_session.reloc_token)return NULL;
     return common_session.reloc_plan;
 }
-/* Update exactly the native allocation entry's bits, preserving every
- * adjacent packed entry and all mirror padding. FAT12 may span two sectors; only orphan allocation/reclamation can do so. */
-static int fr_link(FatRelocPlan *p,uint8_t *fat,uint32_t cluster,uint16_t next)
-{
-    const IfsFsHostRuntimeV2 *h=&common_session.host;
-    const IfsClassicFatVolume *g=&p->geometry;
-    const uint32_t sector=g->bytes_per_sector,off=cluster+cluster/2u;
-    const uint32_t base=(uint32_t)(g->fat_offset/sector);
-    const uint16_t mask=(cluster&1u)?0xfff0u:0x0fffu;
-    const uint16_t old=(uint16_t)((cluster&1u)?fr_entry(fat,cluster)<<4:fr_entry(fat,cluster));
-    const uint16_t value=(uint16_t)((cluster&1u)?next<<4:next);
-    uint8_t block[4096],verify[4096];
-    for(uint32_t copy=g->fat_copies;copy>0u;--copy){
-        for(uint32_t n=off/sector;n<=(off+1u)/sector;++n){
-            const uint32_t target=base+(copy-1u)*g->sectors_per_fat+n;
-            int rc=fat12_meta_read(h,g,target,block);if(rc!=IFS_FS_OK)return rc;
-            for(unsigned k=0u;k<2u;++k){
-                if((off+k)/sector!=n)continue;
-                const uint32_t at=(off+k)%sector;
-                const uint8_t m=(uint8_t)(mask>>(8u*k)),o=(uint8_t)(old>>(8u*k)),v=(uint8_t)(value>>(8u*k));
-                if((block[at]&m)!=(o&m))return IFS_FS_CORRUPT;
-                block[at]=(uint8_t)((block[at]&~m)|(v&m));
-            }
-            rc=fat12_meta_write(h,g,target,block);if(rc!=IFS_FS_OK)return rc;
-            rc=fat12_meta_read(h,g,target,verify);if(rc!=IFS_FS_OK)return rc;
-            if(memcmp(block,verify,sector))return IFS_FS_IO_ERROR;
-        }
-    }
-    int rc=fat12_meta_flush(h);if(rc==IFS_FS_OK)fr_set(fat,cluster,next);
-    return rc;
-}
 static int fr_split_entry(const IfsClassicFatVolume *g,uint32_t cluster)
 {return (cluster+cluster/2u)%g->bytes_per_sector==g->bytes_per_sector-1u;}
-static int fr_move(FatRelocPlan *p,uint32_t slot,uint32_t dest,
-                   uint8_t *fat,uint8_t *data,uint8_t *copy,
-                   uint64_t *moved)
-{
-    const IfsFsHostRuntimeV2 *h=&common_session.host;
-    const IfsClassicFatVolume *g=&p->geometry;
-    const uint32_t sector=g->bytes_per_sector,unit=g->cluster_bytes;
-    if(slot>=p->slot_count || dest<2u || dest>=g->cluster_count+2u ||
-       p->owner[dest] || fr_entry(fat,dest))
-        return IFS_FS_CORRUPT;
-    FatRelocSlot *s=&p->slots[slot];
-    FatRelocFile *f=&p->files[s->file];
-    const uint32_t src=s->cluster,logical=slot-f->first;
-    if(src<2u || src>=g->cluster_count+2u || logical>=f->count ||
-       p->owner[src]!=slot+1u)return IFS_FS_CORRUPT;
-    const uint16_t next=fr_entry(fat,src);
-    if((logical+1u<f->count && next!=p->slots[slot+1u].cluster) ||
-       (logical+1u==f->count && next<0xff8u))return IFS_FS_CORRUPT;
-    if(logical && fr_split_entry(g,p->slots[slot-1u].cluster))
-        return IFS_FS_CORRUPT; /* the scheduler must move this predecessor first */
-    if(fr_cancel(h))return IFS_FS_BUSY;
-    uint8_t dir[4096];
-    if(!logical){
-        int rc=fat12_meta_read(h,g,f->directory_sector,dir);if(rc!=IFS_FS_OK)return rc;
-        uint8_t *e=dir+f->directory_offset;
-        if(!e[0] || e[0]==0xe5u || (e[11]&0x18u) ||
-           fat12_meta_u16(e+20) || fat12_meta_u16(e+26)!=src || fat12_meta_u32(e+28)!=f->size)
-            return IFS_FS_CORRUPT;
-        fat12_meta_p16(e+26,dest);
-    }else if(fr_entry(fat,p->slots[slot-1u].cluster)!=src)
-        return IFS_FS_CORRUPT;
-    int rc=ifs_fs_host_read_bytes_v2(h,fr_offset(g,src),data,unit);
-    if(rc!=IFS_FS_OK)return rc;
-    if(fr_hash(data,unit)!=s->digest)return IFS_FS_CORRUPT;
-    rc=ifs_fs_host_write_bytes_v2(h,fr_offset(g,dest),data,unit);
-    if(rc!=IFS_FS_OK)return rc;
-    rc=fat12_meta_flush(h);if(rc!=IFS_FS_OK)return rc;
-    rc=ifs_fs_host_read_bytes_v2(h,fr_offset(g,dest),copy,unit);
-    if(rc!=IFS_FS_OK)return rc;
-    if(memcmp(data,copy,unit))return IFS_FS_IO_ERROR;
-    rc=fr_link(p,fat,dest,next);if(rc!=IFS_FS_OK)return rc;
-    if(logical){
-        rc=fr_link(p,fat,p->slots[slot-1u].cluster,(uint16_t)dest);if(rc!=IFS_FS_OK)return rc;
-    }else{
-        rc=fat12_meta_write(h,g,f->directory_sector,dir);if(rc!=IFS_FS_OK)return rc;
-        rc=fat12_meta_flush(h);if(rc!=IFS_FS_OK)return rc;
-        uint8_t verified[4096];
-        rc=fat12_meta_read(h,g,f->directory_sector,verified);if(rc!=IFS_FS_OK)return rc;
-        if(memcmp(dir,verified,sector))return IFS_FS_IO_ERROR;
-    }
-    rc=fr_link(p,fat,src,0u);if(rc!=IFS_FS_OK)return rc;
-    p->owner[src]=0u;p->owner[dest]=(uint16_t)(slot+1u);
-    s->cluster=(uint16_t)dest;
-    const uint64_t remaining=f->size-(uint64_t)logical*unit;
-    *moved+=remaining<unit?remaining:unit;
-    return IFS_FS_OK;
-}
 /* Publish only bits changed by this stage, preserving unrelated packed
  * entries and mirror padding. Whole-sector I/O is required; all mirrors
  * reach durable storage before changing the live directory pointer. */
@@ -333,53 +245,65 @@ static int fr_foreign_fat(const IfsFsHostRuntimeV2 *h,const IfsClassicFatVolume 
     if(rc==IFS_FS_OK)memcpy(fat,after,(size_t)width*sector);
     return rc;
 }
-/* Fast path: move an entire disconnected replacement chain, not one
- * allocation entry at a time. The original chain stays reachable until
- * all replacement data and FAT mirrors are durable. Only the directory
- * head is a live splice; even FAT12 sector-straddling entries in the new
- * or retired chain are never live while being changed. */
+/* A range is the transaction unit, including the one-cluster case.
+ * Destinations are free and distinct. The old chain remains reachable
+ * until the new data and chain have been committed to every FAT mirror. */
 static uint32_t fr_io_clusters(uint32_t unit)
 {return unit<1048576u?1048576u/unit:1u;}
-static int fr_move_file(FatRelocPlan *p,const IfsFsHostRuntimeV2 *h,
-                        FatRelocFile *f,const uint16_t *dest,uint8_t *fat,
-                        uint8_t *after,uint8_t *data,uint8_t *copy,uint64_t *moved)
+static int fr_move_range(FatRelocPlan *p,const IfsFsHostRuntimeV2 *h,
+                         uint32_t slot,uint32_t count,const uint16_t *dest,
+                         uint8_t *fat,uint8_t *after,uint8_t *data,
+                         uint8_t *copy,uint64_t *moved)
 {
     const IfsClassicFatVolume *g=&p->geometry;
     const uint32_t unit=g->cluster_bytes,sector=g->bytes_per_sector;
     const uint32_t fat_bytes=fat12_meta_live_span(g,g->cluster_count+2u);
+    if(!count || slot>=p->slot_count || count>p->slot_count-slot)return IFS_FS_CORRUPT;
+    const FatRelocFile *f=&p->files[p->slots[slot].file];
+    const uint32_t logical=slot-f->first;
+    if(logical>=f->count || count>f->count-logical)return IFS_FS_CORRUPT;
+    const uint32_t prev=logical?p->slots[slot-1u].cluster:0u;
+    if(prev && fr_split_entry(g,prev))return IFS_FS_CORRUPT;
     if(fr_cancel(h))return IFS_FS_BUSY;
-    for(uint32_t j=0u;j<f->count;++j){
-        const uint32_t slot=f->first+j,src=p->slots[slot].cluster,d=dest[j];
+    const uint32_t end=slot+count;
+    for(uint32_t j=0u;j<count;++j){
+        const uint32_t src=p->slots[slot+j].cluster,d=dest[j];
         if(src<2u || src>=g->cluster_count+2u || d<2u ||
-           d>=g->cluster_count+2u || p->owner[src]!=slot+1u || p->owner[d])
+           d>=g->cluster_count+2u || p->owner[src]!=slot+j+1u || p->owner[d])
             return IFS_FS_CORRUPT;
         if(fat && (fr_entry(fat,d) ||
-           (j+1u<f->count?fr_entry(fat,src)!=p->slots[slot+1u].cluster:
-                           fr_entry(fat,src)<0xff8u)))return IFS_FS_CORRUPT;
+           (slot+j+1u<f->first+f->count?
+              fr_entry(fat,src)!=p->slots[slot+j+1u].cluster:
+              fr_entry(fat,src)<0xff8u)))return IFS_FS_CORRUPT;
     }
     if(fat){
         uint8_t dir[4096],verified[4096];
-        int rc=fat12_meta_read(h,g,f->directory_sector,dir);
-        if(rc!=IFS_FS_OK)return rc;
-        uint8_t *e=dir+f->directory_offset;
-        if(!e[0] || e[0]==0xe5u || (e[11]&0x18u) ||
-           fat12_meta_u16(e+20) ||
-           fat12_meta_u16(e+26)!=p->slots[f->first].cluster ||
-           fat12_meta_u32(e+28)!=f->size)return IFS_FS_CORRUPT;
-        /* Gather fragmented sources into bounded contiguous target writes. */
+        uint8_t *entry=NULL;
+        int rc;
+        if(prev){
+            if(fr_entry(fat,prev)!=p->slots[slot].cluster)return IFS_FS_CORRUPT;
+        }else{
+            rc=fat12_meta_read(h,g,f->directory_sector,dir);
+            if(rc!=IFS_FS_OK)return rc;
+            entry=dir+f->directory_offset;
+            if(!entry[0] || entry[0]==0xe5u || (entry[11]&0x18u) ||
+               fat12_meta_u16(entry+20) ||
+               fat12_meta_u16(entry+26)!=p->slots[slot].cluster ||
+               fat12_meta_u32(entry+28)!=f->size)return IFS_FS_CORRUPT;
+        }
         const uint32_t limit=fr_io_clusters(unit);
-        for(uint32_t j=0u;j<f->count;){
+        for(uint32_t j=0u;j<count;){
             if(fr_cancel(h))return IFS_FS_BUSY;
             uint32_t n=1u;
-            while(n<limit && j+n<f->count && dest[j+n]==dest[j]+n)++n;
+            while(n<limit && j+n<count && dest[j+n]==dest[j]+n)++n;
             for(uint32_t k=0u;k<n;){
-                const uint32_t src=p->slots[f->first+j+k].cluster;
+                const uint32_t src=p->slots[slot+j+k].cluster;
                 uint32_t run=1u;
-                while(k+run<n && p->slots[f->first+j+k+run].cluster==src+run)++run;
+                while(k+run<n && p->slots[slot+j+k+run].cluster==src+run)++run;
                 rc=ifs_fs_host_read_bytes_v2(h,fr_offset(g,src),data+(size_t)k*unit,run*unit);
                 if(rc!=IFS_FS_OK)return rc;
                 for(uint32_t x=0u;x<run;++x)
-                    if(fr_hash(data+(size_t)(k+x)*unit,unit)!=p->slots[f->first+j+k+x].digest)
+                    if(fr_hash(data+(size_t)(k+x)*unit,unit)!=p->slots[slot+j+k+x].digest)
                         return IFS_FS_CORRUPT;
                 k+=run;
             }
@@ -388,193 +312,175 @@ static int fr_move_file(FatRelocPlan *p,const IfsFsHostRuntimeV2 *h,
             j+=n;
         }
         rc=fat12_meta_flush(h);if(rc!=IFS_FS_OK)return rc;
-        for(uint32_t j=0u;j<f->count;){
+        for(uint32_t j=0u;j<count;){
             if(fr_cancel(h))return IFS_FS_BUSY;
             uint32_t n=1u;
-            while(n<limit && j+n<f->count && dest[j+n]==dest[j]+n)++n;
+            while(n<limit && j+n<count && dest[j+n]==dest[j]+n)++n;
             rc=ifs_fs_host_read_bytes_v2(h,fr_offset(g,dest[j]),copy,n*unit);
             if(rc!=IFS_FS_OK)return rc;
             for(uint32_t k=0u;k<n;++k)
-                if(fr_hash(copy+(size_t)k*unit,unit)!=p->slots[f->first+j+k].digest)
+                if(fr_hash(copy+(size_t)k*unit,unit)!=p->slots[slot+j+k].digest)
                     return IFS_FS_IO_ERROR;
             j+=n;
         }
-        /* Stage every new link together, including the original EOC value. */
+        /* Prepare the complete replacement chain through its successor. */
         memcpy(after,fat,fat_bytes);
-        const uint16_t end=fr_entry(fat,p->slots[f->first+f->count-1u].cluster);
-        for(uint32_t j=0u;j<f->count;++j)
-            fr_set(after,dest[j],j+1u<f->count?dest[j+1u]:end);
+        const uint16_t next=fr_entry(fat,p->slots[end-1u].cluster);
+        for(uint32_t j=0u;j<count;++j)
+            fr_set(after,dest[j],j+1u<count?dest[j+1u]:next);
         rc=fr_foreign_fat(h,g,fat,after);if(rc!=IFS_FS_OK)return rc;
-        /* This single native pointer switch publishes the replacement. */
-        fat12_meta_p16(e+26,dest[0]);
-        rc=fat12_meta_write(h,g,f->directory_sector,dir);if(rc!=IFS_FS_OK)return rc;
-        rc=fat12_meta_flush(h);if(rc!=IFS_FS_OK)return rc;
-        rc=fat12_meta_read(h,g,f->directory_sector,verified);if(rc!=IFS_FS_OK)return rc;
-        if(memcmp(dir,verified,sector))return IFS_FS_IO_ERROR;
-        /* Old chain is now disconnected; retire it in one FAT update. */
-        memcpy(after,fat,fat_bytes);
-        for(uint32_t j=0u;j<f->count;++j)fr_set(after,p->slots[f->first+j].cluster,0u);
-        rc=fr_foreign_fat(h,g,fat,after);if(rc!=IFS_FS_OK)return rc;
-        *moved+=f->size;
-    }
-    for(uint32_t j=0u;j<f->count;++j){
-        const uint32_t slot=f->first+j;
-        p->owner[p->slots[slot].cluster]=0u;
-        p->owner[dest[j]]=(uint16_t)(slot+1u);
-        p->slots[slot].cluster=dest[j];
-    }
-    return IFS_FS_OK;
-}
-/* Use whole-file splices whenever available space permits. Evacuate
- * obstructing files into free clusters outside all final allocations and
- * growth gaps, then place files directly. Near-full volumes still use
- * the existing dependency solver; both paths are simulated before writes. */
-static int fr_bulk_schedule(FatRelocPlan *p,const IfsFsHostRuntimeV2 *h,
-                            const uint16_t *goal,uint8_t *fat,uint8_t *data,
-                            uint8_t *copy,uint64_t *moved)
-{
-    const uint32_t end=p->geometry.cluster_count+2u;
-    uint16_t *dest=h->allocate(h->context,(size_t)end*sizeof(*dest));
-    uint8_t *protected=h->allocate(h->context,end);
-    uint8_t *after=fat?h->allocate(h->context,fat12_meta_live_span(&p->geometry,end)):NULL;
-    int rc=IFS_FS_NO_MEMORY;
-    if(!dest || !protected || (fat && !after))goto done;
-    memset(protected,0,end);
-    for(uint32_t i=0u;i<p->file_count;++i){
-        const FatRelocFile *f=&p->files[i];
-        for(uint32_t j=0u;j<(uint32_t)f->count+f->reserve;++j)protected[f->target+j]=1u;
-    }
-    for(unsigned pass=0u;pass<2u;++pass){
-        for(uint32_t i=0u;i<p->file_count;++i){
-            FatRelocFile *f=&p->files[i];
-            if(fr_cancel(h)){rc=IFS_FS_BUSY;goto done;}
-            if(!f->count)continue;
-            int placed=1,free=1,obstructs=0;
-            for(uint32_t j=0u;j<f->count;++j){
-                const uint32_t src=p->slots[f->first+j].cluster,target=f->target+j;
-                if(src!=target)placed=0;
-                if(p->owner[target])free=0;
-                if(protected[src])obstructs=1;
-                dest[j]=(uint16_t)target;
-            }
-            if(placed)continue;
-            if(!free){
-                if(pass || !obstructs)continue;
-                uint32_t n=0u;
-                for(uint32_t c=2u;c<end && n<f->count;++c)
-                    if(!p->owner[c] && !goal[c] && !protected[c])dest[n++]=(uint16_t)c;
-                if(n!=f->count)continue;
-            }
-            rc=fr_move_file(p,h,f,dest,fat,after,data,copy,moved);
-            if(rc!=IFS_FS_OK)goto done;
+        /* One live splice, in a single sector, publishes the range. */
+        if(prev){
+            memcpy(after,fat,fat_bytes);
+            fr_set(after,prev,dest[0]);
+            rc=fr_foreign_fat(h,g,fat,after);if(rc!=IFS_FS_OK)return rc;
+        }else{
+            fat12_meta_p16(entry+26,dest[0]);
+            rc=fat12_meta_write(h,g,f->directory_sector,dir);if(rc!=IFS_FS_OK)return rc;
+            rc=fat12_meta_flush(h);if(rc!=IFS_FS_OK)return rc;
+            rc=fat12_meta_read(h,g,f->directory_sector,verified);if(rc!=IFS_FS_OK)return rc;
+            if(memcmp(dir,verified,sector))return IFS_FS_IO_ERROR;
         }
+        /* Reclaim the disconnected old range in one metadata stage. */
+        memcpy(after,fat,fat_bytes);
+        for(uint32_t j=0u;j<count;++j)fr_set(after,p->slots[slot+j].cluster,0u);
+        rc=fr_foreign_fat(h,g,fat,after);if(rc!=IFS_FS_OK)return rc;
+        const uint64_t remaining=f->size-(uint64_t)logical*unit;
+        const uint64_t bytes=(uint64_t)count*unit;
+        *moved+=remaining<bytes?remaining:bytes;
     }
-    rc=IFS_FS_OK;
-done:
-    if(after)h->release(h->context,after);
-    if(protected)h->release(h->context,protected);
-    if(dest)h->release(h->context,dest);
-    return rc;
-}
-/* Temporary space is selected from the live ownership map. Do not use a
- * pending destination, a pinned cluster or an ancestor's pending scratch. */
-static uint32_t fr_scratch(const FatRelocPlan *p,const uint8_t *avoid,int single_sector)
-{
-    for(uint32_t c=2u;c<p->geometry.cluster_count+2u;++c)
-        if(!p->owner[c] && !avoid[c] &&
-           (!single_sector || !fr_split_entry(&p->geometry,c)))return c;
-    return 0u;
-}
-static int fr_step(FatRelocPlan *p,uint32_t slot,uint32_t dest,
-                   uint8_t *fat,uint8_t *data,uint8_t *copy,
-                   uint64_t *moved)
-{
-    if(fat)return fr_move(p,slot,dest,fat,data,copy,moved);
-    uint32_t src=p->slots[slot].cluster;
-    if(p->owner[src]!=slot+1u || p->owner[dest])return IFS_FS_CORRUPT;
-    p->owner[src]=0u;p->owner[dest]=(uint16_t)(slot+1u);
-    p->slots[slot].cluster=(uint16_t)dest;
+    for(uint32_t j=0u;j<count;++j){
+        p->owner[p->slots[slot+j].cluster]=0u;
+        p->owner[dest[j]]=(uint16_t)(slot+j+1u);
+        p->slots[slot+j].cluster=dest[j];
+    }
     return IFS_FS_OK;
 }
-/* A live FAT12 predecessor that crosses a sector boundary cannot be safely
- * switched by two independent sector writes. Move that predecessor into
- * a non-straddling scratch cluster first, then restore it. Recursion only
- * walks toward the file head; at most the number of straddling FAT entries.
- * The dry-run proves scratch availability for every such temporary move. */
-static int fr_place(FatRelocPlan *p,const IfsFsHostRuntimeV2 *h,
-                    uint32_t slot,uint32_t dest,uint8_t *avoid,
-                    uint8_t *fat,uint8_t *data,uint8_t *copy,
-                    uint64_t *moved)
+static int fr_safe_head(const FatRelocPlan *p,uint32_t slot)
 {
-    if(fr_cancel(h))return IFS_FS_BUSY;
-    if(slot>=p->slot_count || dest<2u || dest>=p->geometry.cluster_count+2u ||
-       p->owner[dest])return IFS_FS_CORRUPT;
     const FatRelocFile *f=&p->files[p->slots[slot].file];
-    uint8_t saved=avoid[dest];avoid[dest]=1u;
-    int rc;
-    if(slot>f->first &&
-       fr_split_entry(&p->geometry,p->slots[slot-1u].cluster)){
-        const uint32_t previous=p->slots[slot-1u].cluster;
-        uint32_t spare=fr_scratch(p,avoid,1);
-        if(!spare){rc=IFS_FS_NO_SPACE;goto done;}
-        rc=fr_place(p,h,slot-1u,spare,avoid,fat,data,copy,moved);
-        if(rc!=IFS_FS_OK)goto done;
-        rc=fr_step(p,slot,dest,fat,data,copy,moved);
-        if(rc!=IFS_FS_OK)goto done;
-        rc=fr_place(p,h,slot-1u,previous,avoid,fat,data,copy,moved);
-    }else rc=fr_step(p,slot,dest,fat,data,copy,moved);
-done:
-    avoid[dest]=saved;
+    return slot==f->first || !fr_split_entry(&p->geometry,p->slots[slot-1u].cluster);
+}
+/* A FAT12 predecessor can straddle two logical sectors. Temporarily
+ * move it through the same range executor to a single-sector scratch
+ * link, then restore it after the requested range has been committed. */
+static int fr_place(FatRelocPlan *p,const IfsFsHostRuntimeV2 *h,
+                    uint32_t slot,uint32_t count,const uint16_t *dest,uint8_t *avoid,
+                    uint8_t *fat,uint8_t *after,uint8_t *data,uint8_t *copy,uint64_t *moved)
+{
+    if(fr_safe_head(p,slot))
+        return fr_move_range(p,h,slot,count,dest,fat,after,data,copy,moved);
+    if(fr_cancel(h))return IFS_FS_BUSY;
+    for(uint32_t j=0u;j<count;++j){
+        if(avoid[dest[j]])return IFS_FS_CORRUPT;
+        avoid[dest[j]]=1u;
+    }
+    const uint16_t previous=p->slots[slot-1u].cluster;
+    uint16_t spare=0u;
+    for(uint32_t c=2u;c<p->geometry.cluster_count+2u;++c)
+        if(!p->owner[c] && !avoid[c] && !fr_split_entry(&p->geometry,c)){
+            spare=(uint16_t)c;break;
+        }
+    int rc=IFS_FS_NO_SPACE;
+    if(spare){
+        rc=fr_place(p,h,slot-1u,1u,&spare,avoid,fat,after,data,copy,moved);
+        if(rc==IFS_FS_OK)
+            rc=fr_move_range(p,h,slot,count,dest,fat,after,data,copy,moved);
+        if(rc==IFS_FS_OK)
+            rc=fr_place(p,h,slot-1u,1u,&previous,avoid,fat,after,data,copy,moved);
+    }
+    for(uint32_t j=0u;j<count;++j)avoid[dest[j]]=0u;
     return rc;
 }
-/* Drain open dependency paths directly to their final destinations. Only
- * a closed permutation cycle needs an extra scratch move. The same code
- * runs against a trial ownership map before any actual disk writes. */
-static int fr_drain(FatRelocPlan *p,const IfsFsHostRuntimeV2 *h,
-                    const uint16_t *goal,uint32_t free_cluster,uint8_t *avoid,
-                    uint8_t *fat,uint8_t *data,uint8_t *copy,uint64_t *moved)
-{
-    while(goal[free_cluster]){
-        const uint32_t slot=goal[free_cluster]-1u,src=p->slots[slot].cluster;
-        int rc=fr_place(p,h,slot,free_cluster,avoid,fat,data,copy,moved);
-        if(rc!=IFS_FS_OK)return rc;
-        free_cluster=src;
-    }
-    return IFS_FS_OK;
-}
+/* One adaptive dependency scheduler: consume maximal free final ranges,
+ * then open closed allocation cycles by evacuating a range into reusable
+ * scratch. The dry run and actual execution share this exact algorithm.
+ * Every direct move permanently places at least one slot; every cycle
+ * opening makes at least one previously occupied goal available. */
 static int fr_schedule(FatRelocPlan *p,const IfsFsHostRuntimeV2 *h,
                        uint8_t *fat,uint8_t *data,uint8_t *copy,uint64_t *moved)
 {
-    uint8_t avoid[FR_SLOTS]={0};
-    uint16_t *goal=h->allocate(h->context,(size_t)FR_SLOTS*sizeof(*goal));
-    if(!goal)return IFS_FS_NO_MEMORY;
-    memset(goal,0,(size_t)FR_SLOTS*sizeof(*goal));
-    int rc=IFS_FS_OK;
+    const uint32_t end=p->geometry.cluster_count+2u;
+    uint16_t *goal=h->allocate(h->context,(size_t)end*sizeof(*goal));
+    uint16_t *dest=h->allocate(h->context,(size_t)end*sizeof(*dest));
+    uint8_t *avoid=h->allocate(h->context,end);
+    uint8_t *after=fat?h->allocate(h->context,fat12_meta_live_span(&p->geometry,end)):NULL;
+    int rc=IFS_FS_NO_MEMORY;
+    if(!goal || !dest || !avoid || (fat && !after))goto done;
+    memset(goal,0,(size_t)end*sizeof(*goal));memset(avoid,0,end);
     for(uint32_t i=0u;i<p->file_count;++i){
         const FatRelocFile *f=&p->files[i];
         for(uint32_t j=0u;j<f->count;++j)goal[f->target+j]=(uint16_t)(f->first+j+1u);
     }
-    rc=fr_bulk_schedule(p,h,goal,fat,data,copy,moved);
-    if(rc!=IFS_FS_OK)goto done;
-    for(uint32_t c=2u;c<p->geometry.cluster_count+2u;++c){
-        if(!p->owner[c] && goal[c]){
-            rc=fr_drain(p,h,goal,c,avoid,fat,data,copy,moved);
-            if(rc!=IFS_FS_OK)goto done;
+    for(;;){
+        if(fr_cancel(h)){rc=IFS_FS_BUSY;goto done;}
+        uint32_t best=0u,best_count=0u,unsafe=UINT32_MAX;
+        uint32_t wrong=0u;
+        /* Select the largest available range; defer split predecessors
+         * until no ordinary splice can make progress. */
+        for(uint32_t i=0u;i<p->file_count;++i){
+            const FatRelocFile *f=&p->files[i];
+            for(uint32_t j=0u;j<f->count;){
+                uint32_t slot=f->first+j,target=f->target+j;
+                if(p->slots[slot].cluster==target){++j;continue;}
+                ++wrong;
+                if(p->owner[target]){++j;continue;}
+                if(!fr_safe_head(p,slot)){
+                    if(unsafe==UINT32_MAX)unsafe=slot;
+                    ++j;continue;
+                }
+                uint32_t n=1u;
+                while(j+n<f->count && !p->owner[target+n])++n;
+                if(n>best_count){best=slot;best_count=n;}
+                j+=n;
+            }
         }
-    }
-    uint32_t spare=2u;
-    for(uint32_t slot=0u;slot<p->slot_count;++slot){
-        const FatRelocFile *f=&p->files[p->slots[slot].file];
-        const uint32_t target=f->target+slot-f->first;
-        if(p->slots[slot].cluster==target)continue;
-        while(spare<p->geometry.cluster_count+2u && (p->owner[spare] || goal[spare]))++spare;
-        if(spare==p->geometry.cluster_count+2u){rc=IFS_FS_NO_SPACE;goto done;}
-        const uint32_t src=p->slots[slot].cluster;
-        rc=fr_place(p,h,slot,spare,avoid,fat,data,copy,moved);if(rc!=IFS_FS_OK)goto done;
-        rc=fr_drain(p,h,goal,src,avoid,fat,data,copy,moved);if(rc!=IFS_FS_OK)goto done;
+        if(!wrong){rc=IFS_FS_OK;goto done;}
+        if(best_count){
+            const FatRelocFile *f=&p->files[p->slots[best].file];
+            uint32_t target=f->target+best-f->first;
+            for(uint32_t j=0u;j<best_count;++j)dest[j]=(uint16_t)(target+j);
+        }else if(unsafe!=UINT32_MAX){
+            best=unsafe;best_count=1u;
+            const FatRelocFile *f=&p->files[p->slots[best].file];
+            dest[0]=(uint16_t)(f->target+best-f->first);
+        }else{
+            /* All goals are occupied: open a dependency cycle. Prefer
+             * safe heads and the largest consecutive unsettled range. */
+            uint32_t free=0u;
+            for(uint32_t c=2u;c<end;++c)
+                if(!p->owner[c] && !goal[c])dest[free++]=(uint16_t)c;
+            if(!free){rc=IFS_FS_NO_SPACE;goto done;}
+            uint32_t exceptional=UINT32_MAX;
+            for(uint32_t i=0u;i<p->file_count;++i){
+                const FatRelocFile *f=&p->files[i];
+                for(uint32_t j=0u;j<f->count;){
+                    uint32_t slot=f->first+j,src=p->slots[slot].cluster;
+                    if(src==f->target+j || !goal[src]){++j;continue;}
+                    if(!fr_safe_head(p,slot)){
+                        if(exceptional==UINT32_MAX)exceptional=slot;
+                        ++j;continue;
+                    }
+                    uint32_t n=1u;
+                    while(n<free && j+n<f->count &&
+                          p->slots[slot+n].cluster!=f->target+j+n &&
+                          goal[p->slots[slot+n].cluster])++n;
+                    if(n>best_count){best=slot;best_count=n;}
+                    j+=n;
+                }
+            }
+            if(!best_count && exceptional!=UINT32_MAX){best=exceptional;best_count=1u;}
+            if(!best_count){rc=IFS_FS_CORRUPT;goto done;}
+        }
+        rc=fr_place(p,h,best,best_count,dest,avoid,fat,after,data,copy,moved);
+        if(rc!=IFS_FS_OK)goto done;
     }
 done:
-    h->release(h->context,goal);return rc;
+    if(after)h->release(h->context,after);
+    if(avoid)h->release(h->context,avoid);
+    if(dest)h->release(h->context,dest);
+    if(goal)h->release(h->context,goal);
+    return rc;
 }
 static int fr_execute(void *context,void *token,uint64_t *moved)
 {

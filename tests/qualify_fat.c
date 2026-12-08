@@ -19,7 +19,7 @@
 #define LIMIT 6144u
 #define OK(x) do {int rc_;unsigned retry_=0;do{rc_=(x);if(rc_==IFS_FS_BUSY)sched_yield();}while(rc_==IFS_FS_BUSY&&++retry_<1000000u);if(rc_!=IFS_FS_OK){fprintf(stderr,"%s:%d: %s returned %d\n",__FILE__,__LINE__,#x,rc_);abort();}}while(0)
 typedef struct {max_align_t alignment;size_t n;} Mem;
-typedef struct {uint8_t *bytes;size_t size,live,peak;unsigned sector,reads,writes,allocs;} Disk;
+typedef struct {uint8_t *bytes;size_t size,live,peak;unsigned sector,reads,writes,allocs,flushes;} Disk;
 static unsigned width;
 static int historical_metrics;
 static const IfsFsCoreOpsV2 *core;
@@ -45,7 +45,7 @@ static int wr(void *ctx,uint64_t at,const void *in,uint32_t n){
     Disk *d=ctx;assert(n&&n<=65536&&at%d->sector==0&&n%d->sector==0&&at<=d->size&&n<=d->size-at);
     d->writes++;memcpy(d->bytes+at,in,n);return 0;
 }
-static int flush(void *ctx){(void)ctx;return 0;}
+static int flush(void *ctx){++((Disk *)ctx)->flushes;return 0;}
 static Disk disk(unsigned sector,size_t bytes){
     if(!bytes)bytes=width==12?(sector==512?1474560u:8388608u):(sector==512?16777216u:67108864u);
     Disk d={.bytes=calloc(1,bytes),.size=bytes,.sector=sector};assert(d.bytes);return d;
@@ -307,7 +307,10 @@ static void dense_relocation(void){
     clean(v);uint64_t free_before=free_count(&d,&g);assert(free_before<60u*1024u*1024u);
     for(unsigned policy=0u;policy<=10u;policy+=10u){
         void *plan=NULL;uint64_t moved=0u;OK(defrag->plan(v,"/",policy,&plan));
-        OK(defrag->execute(v,plan,&moved));OK(defrag->verify(v,plan));
+        const unsigned before_flush=d.flushes;
+        OK(defrag->execute(v,plan,&moved));
+        printf("METRIC: dense FAT12 policy %u: %llu bytes moved, %u durability flushes\n",policy,(unsigned long long)moved,d.flushes-before_flush);
+        OK(defrag->verify(v,plan));
         defrag->release_plan(v,plan);clean(v);unmount(&d,v);v=mount(&h);
         assert(free_count(&d,&g)==free_before);
         for(unsigned i=0;i<8u;++i){
