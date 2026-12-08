@@ -3,7 +3,7 @@
  * free targets; a cycle uses reusable scratch. Directory chains stay pinned.
  * Copy/verify, publish replacement, switch live pointer, reclaim old space.
  * No new proprietary journal records. Ordinary FAT is not atomic across
- * arbitrary torn sector writes. Legacy journal replay is mount-only.
+ * arbitrary torn sector writes.
  */
 #ifndef IFS_FAT12_NATIVE_RELOCATION_H
 #define IFS_FAT12_NATIVE_RELOCATION_H
@@ -38,15 +38,15 @@ static uint64_t fr_hash(const void *data,uint32_t n)
 static uint16_t fr_entry(const uint8_t *fat,uint32_t c)
 {
     const uint32_t off=c+c/2u;
-    const uint16_t v=(uint16_t)fj_u16(fat+off);
+    const uint16_t v=(uint16_t)fat12_meta_u16(fat+off);
     return (uint16_t)((c&1u)?v>>4:v&0xfffu);
 }
 static void fr_set(uint8_t *fat,uint32_t c,uint16_t n)
 {
     const uint32_t off=c+c/2u;
-    uint16_t v=(uint16_t)fj_u16(fat+off);
+    uint16_t v=(uint16_t)fat12_meta_u16(fat+off);
     v=(uint16_t)((c&1u)?((v&0x000fu)|(n<<4)):((v&0xf000u)|n));
-    fj_p16(fat+off,v);
+    fat12_meta_p16(fat+off,v);
 }
 static int fr_cancel(const IfsFsHostRuntimeV2 *h)
 {return h->cancelled && h->cancelled(h->context);}
@@ -61,8 +61,8 @@ static int fr_geometry(const IfsFsHostRuntimeV2 *h,IfsClassicFatVolume *g)
        !g->fat_copies || g->fat_copies>4u ||
        h->logical_sector_bytes!=g->bytes_per_sector)
         return IFS_FS_UNSUPPORTED;
-    const uint32_t bytes=fj_live_span(g,g->cluster_count+2u);
-    if(!bytes || bytes>fj_table_span(g))return IFS_FS_CORRUPT;
+    const uint32_t bytes=fat12_meta_live_span(g,g->cluster_count+2u);
+    if(!bytes || bytes>fat12_meta_table_span(g))return IFS_FS_CORRUPT;
     return IFS_FS_OK;
 }
 static uint64_t fr_offset(const IfsClassicFatVolume *g,uint32_t cluster)
@@ -84,7 +84,7 @@ static int fr_record(void *context,const uint8_t *e,uint32_t ds,uint32_t off)
     FrWalk *w=context;FatRelocPlan *p=w->plan;
     const IfsClassicFatVolume *g=&p->geometry;
     const uint32_t limit=g->cluster_count+2u,unit=g->cluster_bytes;
-    uint32_t cluster=fj_u16(e+26);
+    uint32_t cluster=fat12_meta_u16(e+26);
     if(fr_cancel(w->host))return IFS_FS_BUSY;
     if(e[11]&0x10u){
         for(uint32_t steps=0u;steps<limit;++steps){
@@ -97,8 +97,8 @@ static int fr_record(void *context,const uint8_t *e,uint32_t ds,uint32_t off)
         }
         return IFS_FS_CORRUPT;
     }
-    const uint32_t size=fj_u32(e+28),blocks=size/unit+(size%unit!=0u);
-    if(fj_u16(e+20) || blocks>limit-2u || blocks>FR_SLOTS-p->slot_count)
+    const uint32_t size=fat12_meta_u32(e+28),blocks=size/unit+(size%unit!=0u);
+    if(fat12_meta_u16(e+20) || blocks>limit-2u || blocks>FR_SLOTS-p->slot_count)
         return IFS_FS_CORRUPT;
     if(!blocks)return cluster?IFS_FS_CORRUPT:IFS_FS_OK;
     if(p->file_count>=FR_FILES)return IFS_FS_CORRUPT;
@@ -141,15 +141,8 @@ static int fr_plan(void *context,const char *path,uint32_t policy,void **out)
     uint64_t errors=0u;
     rc=common_v2_check(context,0u,&errors);if(rc!=IFS_FS_OK)return rc;
     if(errors)return IFS_FS_CORRUPT;
-    uint32_t identity=0u;
-    if(common_session.journal_present){
-        rc=fj_identity(h,&g,&identity);if(rc!=IFS_FS_OK)return rc;
-        uint8_t header[4096];
-        rc=fj_select(h,&g,identity,header);if(rc!=IFS_FS_OK)return rc;
-        if(fj_u32(header+12))return IFS_FS_CORRUPT;
-    }
     const uint32_t unit=g.cluster_bytes;
-    const uint32_t fat_bytes=fj_live_span(&g,g.cluster_count+2u);
+    const uint32_t fat_bytes=fat12_meta_live_span(&g,g.cluster_count+2u);
     const uint32_t limit=g.cluster_count+2u;
     FatRelocPlan *p=h->allocate(h->context,sizeof(*p));
     uint8_t *fat=h->allocate(h->context,fat_bytes);
@@ -160,7 +153,7 @@ static int fr_plan(void *context,const char *path,uint32_t policy,void **out)
     if(rc!=IFS_FS_OK)goto done;
     p->fat_digest=fr_hash(fat,fat_bytes);
     FrWalk walk={p,h,fat,data};
-    rc=fj_walk_directories(h,&g,fat,fr_record,&walk);
+    rc=fat12_meta_walk_directories(h,&g,fat,fr_record,&walk);
     if(rc!=IFS_FS_OK)goto done;
     for(uint32_t c=2u;c<limit;++c){
         const uint16_t value=fr_entry(fat,c);
@@ -236,7 +229,7 @@ static int fr_link(FatRelocPlan *p,uint8_t *fat,uint32_t cluster,uint16_t next)
     for(uint32_t copy=g->fat_copies;copy>0u;--copy){
         for(uint32_t n=off/sector;n<=(off+1u)/sector;++n){
             const uint32_t target=base+(copy-1u)*g->sectors_per_fat+n;
-            int rc=fj_read(h,g,target,block);if(rc!=IFS_FS_OK)return rc;
+            int rc=fat12_meta_read(h,g,target,block);if(rc!=IFS_FS_OK)return rc;
             for(unsigned k=0u;k<2u;++k){
                 if((off+k)/sector!=n)continue;
                 const uint32_t at=(off+k)%sector;
@@ -244,12 +237,12 @@ static int fr_link(FatRelocPlan *p,uint8_t *fat,uint32_t cluster,uint16_t next)
                 if((block[at]&m)!=(o&m))return IFS_FS_CORRUPT;
                 block[at]=(uint8_t)((block[at]&~m)|(v&m));
             }
-            rc=fj_write(h,g,target,block);if(rc!=IFS_FS_OK)return rc;
-            rc=fj_read(h,g,target,verify);if(rc!=IFS_FS_OK)return rc;
+            rc=fat12_meta_write(h,g,target,block);if(rc!=IFS_FS_OK)return rc;
+            rc=fat12_meta_read(h,g,target,verify);if(rc!=IFS_FS_OK)return rc;
             if(memcmp(block,verify,sector))return IFS_FS_IO_ERROR;
         }
     }
-    int rc=fj_flush(h);if(rc==IFS_FS_OK)fr_set(fat,cluster,next);
+    int rc=fat12_meta_flush(h);if(rc==IFS_FS_OK)fr_set(fat,cluster,next);
     return rc;
 }
 static int fr_split_entry(const IfsClassicFatVolume *g,uint32_t cluster)
@@ -277,12 +270,12 @@ static int fr_move(FatRelocPlan *p,uint32_t slot,uint32_t dest,
     if(fr_cancel(h))return IFS_FS_BUSY;
     uint8_t dir[4096];
     if(!logical){
-        int rc=fj_read(h,g,f->directory_sector,dir);if(rc!=IFS_FS_OK)return rc;
+        int rc=fat12_meta_read(h,g,f->directory_sector,dir);if(rc!=IFS_FS_OK)return rc;
         uint8_t *e=dir+f->directory_offset;
         if(!e[0] || e[0]==0xe5u || (e[11]&0x18u) ||
-           fj_u16(e+20) || fj_u16(e+26)!=src || fj_u32(e+28)!=f->size)
+           fat12_meta_u16(e+20) || fat12_meta_u16(e+26)!=src || fat12_meta_u32(e+28)!=f->size)
             return IFS_FS_CORRUPT;
-        fj_p16(e+26,dest);
+        fat12_meta_p16(e+26,dest);
     }else if(fr_entry(fat,p->slots[slot-1u].cluster)!=src)
         return IFS_FS_CORRUPT;
     int rc=ifs_fs_host_read_bytes_v2(h,fr_offset(g,src),data,unit);
@@ -290,7 +283,7 @@ static int fr_move(FatRelocPlan *p,uint32_t slot,uint32_t dest,
     if(fr_hash(data,unit)!=s->digest)return IFS_FS_CORRUPT;
     rc=ifs_fs_host_write_bytes_v2(h,fr_offset(g,dest),data,unit);
     if(rc!=IFS_FS_OK)return rc;
-    rc=fj_flush(h);if(rc!=IFS_FS_OK)return rc;
+    rc=fat12_meta_flush(h);if(rc!=IFS_FS_OK)return rc;
     rc=ifs_fs_host_read_bytes_v2(h,fr_offset(g,dest),copy,unit);
     if(rc!=IFS_FS_OK)return rc;
     if(memcmp(data,copy,unit))return IFS_FS_IO_ERROR;
@@ -298,10 +291,10 @@ static int fr_move(FatRelocPlan *p,uint32_t slot,uint32_t dest,
     if(logical){
         rc=fr_link(p,fat,p->slots[slot-1u].cluster,(uint16_t)dest);if(rc!=IFS_FS_OK)return rc;
     }else{
-        rc=fj_write(h,g,f->directory_sector,dir);if(rc!=IFS_FS_OK)return rc;
-        rc=fj_flush(h);if(rc!=IFS_FS_OK)return rc;
+        rc=fat12_meta_write(h,g,f->directory_sector,dir);if(rc!=IFS_FS_OK)return rc;
+        rc=fat12_meta_flush(h);if(rc!=IFS_FS_OK)return rc;
         uint8_t verified[4096];
-        rc=fj_read(h,g,f->directory_sector,verified);if(rc!=IFS_FS_OK)return rc;
+        rc=fat12_meta_read(h,g,f->directory_sector,verified);if(rc!=IFS_FS_OK)return rc;
         if(memcmp(dir,verified,sector))return IFS_FS_IO_ERROR;
     }
     rc=fr_link(p,fat,src,0u);if(rc!=IFS_FS_OK)return rc;
@@ -317,7 +310,7 @@ static int fr_move(FatRelocPlan *p,uint32_t slot,uint32_t dest,
 static int fr_foreign_fat(const IfsFsHostRuntimeV2 *h,const IfsClassicFatVolume *g,
                           uint8_t *fat,const uint8_t *after)
 {
-    uint32_t sector=g->bytes_per_sector,width=fj_live_span(g,g->cluster_count+2u)/g->bytes_per_sector;
+    uint32_t sector=g->bytes_per_sector,width=fat12_meta_live_span(g,g->cluster_count+2u)/g->bytes_per_sector;
     uint32_t base=(uint32_t)(g->fat_offset/sector);
     uint8_t block[4096],verify[4096];
     for(uint32_t copy=g->fat_copies;copy>0u;--copy){
@@ -325,18 +318,18 @@ static int fr_foreign_fat(const IfsFsHostRuntimeV2 *h,const IfsClassicFatVolume 
             const uint8_t *old=fat+(size_t)n*sector,*now=after+(size_t)n*sector;
             if(!memcmp(old,now,sector))continue;
             uint32_t target=base+(copy-1u)*g->sectors_per_fat+n;
-            int rc=fj_read(h,g,target,block);if(rc!=IFS_FS_OK)return rc;
+            int rc=fat12_meta_read(h,g,target,block);if(rc!=IFS_FS_OK)return rc;
             for(uint32_t k=0u;k<sector;++k){
                 uint8_t mask=(uint8_t)(old[k]^now[k]);
                 if((block[k]&mask)!=(old[k]&mask))return IFS_FS_CORRUPT;
                 block[k]=(uint8_t)((block[k]&~mask)|(now[k]&mask));
             }
-            rc=fj_write(h,g,target,block);if(rc!=IFS_FS_OK)return rc;
-            rc=fj_read(h,g,target,verify);if(rc!=IFS_FS_OK)return rc;
+            rc=fat12_meta_write(h,g,target,block);if(rc!=IFS_FS_OK)return rc;
+            rc=fat12_meta_read(h,g,target,verify);if(rc!=IFS_FS_OK)return rc;
             if(memcmp(block,verify,sector))return IFS_FS_IO_ERROR;
         }
     }
-    int rc=fj_flush(h);
+    int rc=fat12_meta_flush(h);
     if(rc==IFS_FS_OK)memcpy(fat,after,(size_t)width*sector);
     return rc;
 }
@@ -446,10 +439,10 @@ static int fr_execute(void *context,void *token,uint64_t *moved)
     if(!p)return IFS_FS_INVALID;
     const IfsFsHostRuntimeV2 *h=&common_session.host;
     const IfsClassicFatVolume *g=&p->geometry;
-    if(!fj_media_writable(h,g))return IFS_FS_ACCESS;
+    if(!fat12_meta_media_writable(h,g))return IFS_FS_ACCESS;
     if(p->executed)return IFS_FS_BUSY;
     const uint32_t unit=g->cluster_bytes;
-    const uint32_t fat_bytes=fj_live_span(g,g->cluster_count+2u);
+    const uint32_t fat_bytes=fat12_meta_live_span(g,g->cluster_count+2u);
     uint8_t *fat=h->allocate(h->context,fat_bytes);
     uint8_t *data=h->allocate(h->context,unit),*copy=h->allocate(h->context,unit);
     int rc=IFS_FS_NO_MEMORY;
@@ -485,10 +478,10 @@ static int fr_verify(void *context,void *token)
     uint64_t errors=0u;
     int rc=common_v2_check(context,0u,&errors);if(rc!=IFS_FS_OK)return rc;
     if(errors)return IFS_FS_CORRUPT;
-    uint8_t *fat=h->allocate(h->context,(size_t)fj_live_span(g,g->cluster_count+2u));
+    uint8_t *fat=h->allocate(h->context,(size_t)fat12_meta_live_span(g,g->cluster_count+2u));
     uint8_t *data=h->allocate(h->context,g->cluster_bytes);
     if(!fat || !data){rc=IFS_FS_NO_MEMORY;goto done;}
-    rc=ifs_fs_host_read_bytes_v2(h,g->fat_offset,fat,fj_live_span(g,g->cluster_count+2u));
+    rc=ifs_fs_host_read_bytes_v2(h,g->fat_offset,fat,fat12_meta_live_span(g,g->cluster_count+2u));
     if(rc!=IFS_FS_OK)goto done;
     uint32_t free_count=0u;
     for(uint32_t c=2u;c<g->cluster_count+2u;++c)
@@ -497,10 +490,10 @@ static int fr_verify(void *context,void *token)
     uint8_t dir[4096];
     for(uint32_t i=0u;i<p->file_count;++i){
         const FatRelocFile *f=&p->files[i];
-        rc=fj_read(h,g,f->directory_sector,dir);if(rc!=IFS_FS_OK)goto done;
+        rc=fat12_meta_read(h,g,f->directory_sector,dir);if(rc!=IFS_FS_OK)goto done;
         const uint8_t *e=dir+f->directory_offset;
-        if(!e[0] || e[0]==0xe5u || (e[11]&0x18u) || fj_u16(e+20) ||
-           fj_u16(e+26)!=(f->count?f->target:0u) || fj_u32(e+28)!=f->size){
+        if(!e[0] || e[0]==0xe5u || (e[11]&0x18u) || fat12_meta_u16(e+20) ||
+           fat12_meta_u16(e+26)!=(f->count?f->target:0u) || fat12_meta_u32(e+28)!=f->size){
             rc=IFS_FS_CORRUPT;goto done;
         }
         for(uint32_t j=0u;j<f->count;++j){
@@ -539,9 +532,9 @@ static int fr_lost_candidate(const FatRelocPlan *p,const uint8_t *fat,uint32_t c
 static int fr_recover_foreign(void *context,const IfsClassicFatVolume *g,uint64_t *repaired)
 {
     const IfsFsHostRuntimeV2 *h=&common_session.host;
-    if(!fj_media_writable(h,g))return IFS_FS_ACCESS;
+    if(!fat12_meta_media_writable(h,g))return IFS_FS_ACCESS;
     const uint32_t limit=g->cluster_count+2u,sector=g->bytes_per_sector;
-    const uint32_t bytes=fj_live_span(g,g->cluster_count+2u);
+    const uint32_t bytes=fat12_meta_live_span(g,g->cluster_count+2u);
     FatRelocPlan *p=h->allocate(h->context,sizeof(*p));
     uint8_t *fat=h->allocate(h->context,bytes),*mirror=h->allocate(h->context,bytes);
     uint8_t *data=h->allocate(h->context,g->cluster_bytes);
@@ -555,7 +548,7 @@ static int fr_recover_foreign(void *context,const IfsClassicFatVolume *g,uint64_
     rc=ifs_fs_host_read_bytes_v2(h,g->fat_offset,fat,bytes);
     if(rc!=IFS_FS_OK)goto done;
     for(uint32_t k=1u;k<g->fat_copies;++k){
-        rc=ifs_fs_host_read_bytes_v2(h,g->fat_offset+(uint64_t)k*fj_table_span(g),mirror,bytes);
+        rc=ifs_fs_host_read_bytes_v2(h,g->fat_offset+(uint64_t)k*fat12_meta_table_span(g),mirror,bytes);
         if(rc!=IFS_FS_OK)goto done;
         for(uint32_t n=0u;n<limit;++n)
             if(fr_entry(fat,n)!=fr_entry(mirror,n)){rc=IFS_FS_CORRUPT;goto done;}
@@ -564,7 +557,7 @@ static int fr_recover_foreign(void *context,const IfsClassicFatVolume *g,uint64_
     rc=ns_scan(context,0,&namespace_errors);
     if(rc!=IFS_FS_OK || namespace_errors){if(rc==IFS_FS_OK)rc=IFS_FS_CORRUPT;goto done;}
     FrWalk walk={p,h,fat,data};
-    rc=fj_walk_directories(h,g,fat,fr_record,&walk);
+    rc=fat12_meta_walk_directories(h,g,fat,fr_record,&walk);
     if(rc!=IFS_FS_OK)goto done;
     /* Plan the orphan graph on a separate FAT image. Preserve live
      * ownership and cut only outgoing orphan edges. A head-first pass
@@ -609,7 +602,7 @@ static int fr_recover_foreign(void *context,const IfsClassicFatVolume *g,uint64_
     for(uint32_t n=0u;n<g->root_entries;++n){
         uint32_t off=n*32u;
         if(!ended && !(off%sector)){
-            rc=fj_read(h,g,(uint32_t)(g->root_offset/sector)+off/sector,buf);
+            rc=fat12_meta_read(h,g,(uint32_t)(g->root_offset/sector)+off/sector,buf);
             if(rc!=IFS_FS_OK)goto done;
         }
         if(!ended && !buf[off%sector])ended=1;
@@ -667,18 +660,7 @@ static int fr_recover(void *context,uint32_t flags,uint64_t *repaired)
     if(handle_count || common_session.reloc_plan)return IFS_FS_BUSY;
     IfsClassicFatVolume g;
     int rc=fr_geometry(&common_session.host,&g);if(rc!=IFS_FS_OK)return rc;
-    if(!common_session.journal_present)return fr_recover_foreign(context,&g,repaired);
-    uint32_t identity=0u;uint8_t header[4096];
-    rc=fj_identity(&common_session.host,&g,&identity);if(rc!=IFS_FS_OK)return rc;
-    rc=fj_select(&common_session.host,&g,identity,header);if(rc!=IFS_FS_OK)return rc;
-    if(fj_u32(header+12))return IFS_FS_CORRUPT;
-    uint64_t errors=0u;rc=common_v2_check(context,0u,&errors);
-    if(rc!=IFS_FS_OK)return rc;
-    if(errors){
-        rc=fr_recover_foreign(context,&g,repaired);if(rc!=IFS_FS_OK)return rc;
-    }
-    *repaired+=common_session.mount_recovered;common_session.mount_recovered=0u;
-    return IFS_FS_OK;
+    return fr_recover_foreign(context,&g,repaired);
 }
 static int guarded_fr_plan(void *v,const char *path,uint32_t policy,void **p)
 {
