@@ -20,9 +20,18 @@ fail() { echo "$repo: $*" >&2; exit 1; }
 as_root() { if [[ $(id -u) == 0 ]]; then "$@"; else sudo "$@"; fi; }
 prepare_workspace() {
     [[ ! -L /Temporary ]] || fail '/Temporary must not be a symbolic link'
-    if [[ ! -d /Temporary ]]; then as_root install -d -m 1777 /Temporary; fi
-    [[ -w /Temporary ]] || fail '/Temporary is not writable'
-    work=$(mktemp -d "/Temporary/$slug.XXXXXXXX")
+    local scratch=/Temporary
+    # Compilation runs unprivileged, including inside isolated build workers.
+    # Creating a system directory belongs to the installation path.
+    if [[ ! -d "$scratch" || ! -w "$scratch" ]]; then
+        if [[ ${1:-} == compile ]]; then
+            scratch=${TMPDIR:-/tmp}
+        elif [[ ! -d "$scratch" ]]; then
+            as_root install -d -m 1777 "$scratch"
+        fi
+    fi
+    [[ "$scratch" == /* && -d "$scratch" && -w "$scratch" ]] || fail 'No writable build directory'
+    work=$(mktemp -d -- "$scratch/$slug.XXXXXXXX")
     export TMPDIR="$work" TMP="$work" TEMP="$work"
     trap 'rm -rf -- "$work"' EXIT
     trap 'exit 130' INT
@@ -133,7 +142,7 @@ compile)
     [[ "$profile" == portable || "$profile" == aggressive ]] || fail "Invalid build profile"
     so=$(realpath -m "$3")
     [[ "$(basename "$so")" == "$module" ]] || fail "Output must be named $module"
-    prepare_workspace
+    prepare_workspace compile
     mkdir -p "$(dirname "$so")"
     compile_module "$profile" "$so"
     inspect "$so"
