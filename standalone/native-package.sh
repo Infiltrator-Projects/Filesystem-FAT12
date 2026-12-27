@@ -81,7 +81,7 @@ compile_module() {
         flags+=(-O2 -march=x86-64 -mtune=generic)
     fi
     "${CC:-cc}" "${flags[@]}" -I "$base/module" -I "$base/portable" -I "$root/native/include" \
-        -I "$root/src/infiltratr-common/include" -nostdlib -shared -Wl,-Bsymbolic \
+        -I "$root/src/infiltratr-common/include" -mgeneral-regs-only -fcf-protection=none -nostdlib -shared -Wl,-z,nopack-relative-relocs,-z,noexecstack,-z,max-page-size=4096 -Wl,-Bsymbolic \
         -Wl,-z,defs -Wl,-z,relro -Wl,-z,now -o "$so" "$base/module/fat12_classic_module.c" \
         "$base/portable/"{fat12_portable_module.c,fat12_engine.c,fat12_unicode.c,fat12_fatfs_libc.c} \
         "-Wl,--version-script=$root/standalone/v2-only.map"
@@ -97,7 +97,7 @@ build_package() {
         ver="$version+native1"; lto=enabled
     fi
     compile_module "$profile" "$so"
-    bash "$root/standalone/embed-firmware.sh" "$so"
+    bash "$root/tests/check-single-driver.sh" "$so"
     inspect "$so"
     install -m 0644 "$root/docs/FAT12.pdf" "$doc"
     [[ "$(head -c 5 "$doc")" == '%PDF-' ]]

@@ -14,18 +14,17 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends build-essential binutils python3 cmake dosfstools mtools
       - name: Build and verify hosted provider
         run: make check
-      - name: Embed and extract the actual firmware profile
+      - name: Verify the standalone filesystem driver
         run: |
           set -euo pipefail
-          bash standalone/embed-firmware.sh build/FAT12.so
-          objcopy --dump-section .infiltrator_boot=build/firmware-FAT12.so build/FAT12.so build/carrier-copy.so
-          test -s build/firmware-FAT12.so
-          test "$(nm -D --defined-only build/firmware-FAT12.so | awk '{print $3}')" = infiltrator_filesystem_api_v2
-          test -z "$(nm -D --undefined-only build/firmware-FAT12.so)"
-      - name: Run independent Common V2 tests on the extracted baseline ELF
-        run: build/fat12-qualification "$PWD/build/firmware-FAT12.so" 12 --check
-      - name: Exchange media with independent canonical tooling using exact extracted ELF
-        run: python3 tests/oracle.py build/firmware-FAT12.so 12 build/fat12-qualification exchange
+          bash tests/check-single-driver.sh build/FAT12.so
+          test -s build/FAT12.so
+          test "$(nm -D --defined-only build/FAT12.so | awk '{print $3}')" = infiltrator_filesystem_api_v2
+          test -z "$(nm -D --undefined-only build/FAT12.so)"
+      - name: Run independent Common V2 tests on the standalone ELF
+        run: build/fat12-qualification "$PWD/build/FAT12.so" 12 --check
+      - name: Exchange media with independent canonical tooling using exact standalone ELF
+        run: python3 tests/oracle.py build/FAT12.so 12 build/fat12-qualification exchange
 
   ovmf-runtime:
     runs-on: ubuntu-24.04
@@ -48,7 +47,6 @@ jobs:
       - name: Build the exact firmware payload
         run: |
           make all
-          bash standalone/embed-firmware.sh build/FAT12.so
-          objcopy --dump-section .infiltrator_boot=build/firmware-FAT12.so build/FAT12.so build/carrier-copy.so
+          bash tests/check-single-driver.sh build/FAT12.so
       - name: Execute actual Common V2 provider under UEFI and validate resulting images
-        run: bash tests/firmware-run.sh build/firmware-FAT12.so 12 .boot-oracle "$RUNNER_TEMP/ovmf/usr/share/OVMF"
+        run: bash tests/firmware-run.sh build/FAT12.so 12 .boot-oracle "$RUNNER_TEMP/ovmf/usr/share/OVMF"
