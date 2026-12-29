@@ -5,7 +5,7 @@
  * Common exposes the one filesystem interface including formatting.
  */
 #include "fat12_portable_module.h"
-#include <infiltratr/filesystem_partition_provider_v2.h>
+#include "filesystem_partition_provider_v2.h"
 #include "fat12_native.h"
 #include "fat12_classic_module.h"
 #include "infiltratr/filesystem_module_v2.h"
