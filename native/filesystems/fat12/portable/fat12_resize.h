@@ -19,14 +19,14 @@ static int fr_resize(void *context,uint64_t bytes,uint32_t flags)
     if(bytes>h->volume_bytes || bytes%sector || bytes/sector>UINT32_MAX ||
        bytes<=g.data_offset)return IFS_FS_INVALID;
     uint64_t clusters=(bytes-g.data_offset)/g.cluster_bytes;
-#if IFS_FATFS_ONLY == 12
+#if IFS_FAT12_ONLY == 12
     if(clusters<=32u || clusters>=4085u)return IFS_FS_UNSUPPORTED;
 #else
     if(clusters<4087u || clusters>=65525u)return IFS_FS_UNSUPPORTED;
 #endif
     const uint32_t old_limit=g.cluster_count+2u,new_limit=(uint32_t)clusters+2u;
     const uint32_t table_bytes=fat12_meta_live_span(&g,old_limit>new_limit?old_limit:new_limit);
-#if IFS_FATFS_ONLY == 12
+#if IFS_FAT12_ONLY == 12
     uint64_t required=(uint64_t)(new_limit-1u)+(new_limit-1u)/2u+2u;
 #else
     uint64_t required=(uint64_t)new_limit*2u;
@@ -57,7 +57,7 @@ static int fr_resize(void *context,uint64_t bytes,uint32_t flags)
     next.cluster_count=(uint32_t)clusters;next.volume_bytes=bytes;
     fat12_meta_p16(boot+19,next.total_sectors<65536u?next.total_sectors:0u);
     fat12_meta_p32(boot+32,next.total_sectors<65536u?0u:next.total_sectors);
-    IfsFatfsIo transport=device;
+    IfsFat12Io transport=device;
     if(detach()!=0){rc=IFS_FS_IO_ERROR;goto fault;}
     /* Growth initializes only newly exposed FAT entries. Preserve every
      * existing entry, including the neighbour nibble on packed FAT12.
@@ -84,7 +84,7 @@ static int fr_resize(void *context,uint64_t bytes,uint32_t flags)
     rc=fat12_meta_flush(h);if(rc!=IFS_FS_OK)goto fault;
     rc=fat12_meta_read(h,&next,0,verify);if(rc!=IFS_FS_OK)goto fault;
     if(memcmp(boot,verify,sector)){rc=IFS_FS_IO_ERROR;goto fault;}
-#if IFS_FATFS_ONLY == 16
+#if IFS_FAT12_ONLY == 16
     common_session.status_geometry=next;
 #endif
     allocation_verified=0;fat_read_ahead_count=0;listing_valid=0;

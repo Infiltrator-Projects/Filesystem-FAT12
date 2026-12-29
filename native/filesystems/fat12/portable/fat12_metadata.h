@@ -29,7 +29,7 @@ static uint32_t fat12_meta_live_span(const IfsClassicFatVolume *g,uint32_t limit
 {
     uint32_t sector=g->bytes_per_sector;
     if(limit<3u || !sector)return 0u;
-#if IFS_FATFS_ONLY == 12
+#if IFS_FAT12_ONLY == 12
     uint32_t last=limit-1u,used=last+last/2u+2u;
 #else
     uint32_t used=limit*2u;

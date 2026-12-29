@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-/* Freestanding C intrinsics required by the original FatFs engine. */
+/* Freestanding C intrinsics for the FAT12 provider. */
 #include <stddef.h>
 /* LTO may synthesise an intrinsic after inlining its earlier callers. Keep
  * these definitions emitted even when the early call graph looks empty. */

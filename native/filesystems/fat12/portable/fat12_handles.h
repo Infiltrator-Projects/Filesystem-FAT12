@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
- * Native persistent Common V2 files and directory cursors. FatFs owns
+ * Native persistent Common V2 files and directory cursors. FAT12 owns
  * native open-file sharing; the provider gate serializes engine access.
  * Tokens are monotonic and are looked up, never dereferenced as pointers.
  * Namespace changes and raw maintenance are excluded while handles exist.
@@ -13,8 +13,8 @@ typedef struct FatHandle {
     uint32_t flags;
     int directory,pending,ended;
     DWORD *map;
-    union {FIL file;DIR dir;} native;
-    IfsFatfsEntry entry;
+    union {NativeFile file;NativeDirectory dir;} native;
+    IfsFat12Entry entry;
     char path[4096];
 } FatHandle;
 static FatHandle *fat_handles;
@@ -57,7 +57,7 @@ static void fh_forget(FatHandle *h)
     while(*p && *p!=h)p=&(*p)->next;
     if(*p){*p=h->next;--handle_count;if(h->directory)--dir_handle_count;fh_free(h);}
 }
-/* Construct the documented native FatFs cluster link map for a read-only
+/* Construct the documented native FAT12 cluster link map for a read-only
  * handle. Limit traversal by the logical file length so corrupt loops
  * cannot hang upstream CREATE_LINKMAP. Adjacent clusters collapse into
  * one run. Allocation failure merely disables this optional accelerator. */
@@ -68,11 +68,11 @@ static void fh_dropmap(FatHandle *h)
 }
 static int fh_fastmap(FatHandle *h)
 {
-    FIL *f=&h->native.file;
+    NativeFile *f=&h->native.file;
     const IfsFsHostRuntimeV2 *io=&common_session.host;
     uint32_t unit=(uint32_t)volume.csize*device.sector_bytes;
     if(!unit)return IFS_FS_CORRUPT;
-    uint32_t blocks=(uint32_t)((uint64_t)f_size(f)/unit+(f_size(f)%unit!=0u));
+    uint32_t blocks=(uint32_t)((uint64_t)fat12_size(f)/unit+(fat12_size(f)%unit!=0u));
     if(blocks<2u)return IFS_FS_OK;
     if(blocks>volume.n_fatent-2u)return IFS_FS_CORRUPT;
     uint32_t cap=64u,used=1u,c=f->obj.sclust,prev=0u;
@@ -93,7 +93,7 @@ static int fh_fastmap(FatHandle *h)
             }
             map[used++]=1u;map[used++]=c;
         }
-        DWORD next=ifs_fatfs_native_next_cluster(f,c);
+        DWORD next=fat12_next_cluster(f,c);
         if(next==UINT32_MAX){rc=IFS_FS_IO_ERROR;goto done;}
         if(n+1u==blocks){
             /* Extra allocated clusters are not used by the logical file.
@@ -132,17 +132,17 @@ static int fh_open(void *v,const char *path,uint32_t flags,void **out)
         else if(flags&IFS_FS_OPEN_TRUNCATE)mode|=FA_CREATE_ALWAYS;
         else mode|=FA_OPEN_ALWAYS;
     }
-    FRESULT fr=f_open(&h->native.file,h->path,mode);
+    NativeStatus fr=fat12_open(&h->native.file,h->path,mode);
     if(fr!=FR_OK){fh_free(h);return fat_status(fr);}
     if((flags&IFS_FS_OPEN_TRUNCATE) && !(flags&IFS_FS_OPEN_CREATE)){
-        fr=f_lseek(&h->native.file,0);
-        if(fr==FR_OK)fr=f_truncate(&h->native.file);
+        fr=fat12_lseek(&h->native.file,0);
+        if(fr==FR_OK)fr=fat12_truncate(&h->native.file);
     }
-    if(fr==FR_OK && (flags&IFS_FS_OPEN_WRITE))fr=f_sync(&h->native.file);
+    if(fr==FR_OK && (flags&IFS_FS_OPEN_WRITE))fr=fat12_sync(&h->native.file);
     rc=fat_status(fr);
     if(rc==IFS_FS_OK && !(flags&IFS_FS_OPEN_WRITE))rc=fh_fastmap(h);
     if(rc!=IFS_FS_OK){
-        FRESULT closed=f_close(&h->native.file);
+        NativeStatus closed=fat12_close(&h->native.file);
         if(closed!=FR_OK && (flags&IFS_FS_OPEN_WRITE))common_session.mutation_fault=1;
         fh_free(h);return rc;
     }
@@ -154,7 +154,7 @@ static int fh_close(void *v,void *token)
     if(!h)return IFS_FS_INVALID;
     int rc=IFS_FS_IO_ERROR;
     if(!common_session.mutation_fault){
-        rc=fat_status(f_close(&h->native.file));
+        rc=fat_status(fat12_close(&h->native.file));
         if(rc!=IFS_FS_OK)common_session.mutation_fault=1;
     }
     fh_forget(h);return rc;
@@ -166,12 +166,12 @@ static int fh_read(void *v,void *token,uint64_t off,void *buf,uint32_t cap,uint3
     FatHandle *h=fh_lookup(v,token,0);
     if(!h || !common_session_valid(v) || (!buf && cap))return IFS_FS_INVALID;
     if(!(h->flags&IFS_FS_OPEN_READ))return IFS_FS_ACCESS;
-    FIL *f=&h->native.file;
-    if(off>=f_size(f) || !cap)return IFS_FS_OK;
+    NativeFile *f=&h->native.file;
+    if(off>=fat12_size(f) || !cap)return IFS_FS_OK;
     if(!h->map && (h->flags&IFS_FS_OPEN_WRITE)){int mapped=fh_fastmap(h);if(mapped!=IFS_FS_OK)return mapped;}
-    uint32_t n=(uint32_t)((uint64_t)f_size(f)-off<cap?(uint64_t)f_size(f)-off:cap);
-    FRESULT fr=f_lseek(f,(FSIZE_t)off);UINT actual=0;
-    if(fr==FR_OK)fr=f_read(f,buf,n,&actual);
+    uint32_t n=(uint32_t)((uint64_t)fat12_size(f)-off<cap?(uint64_t)fat12_size(f)-off:cap);
+    NativeStatus fr=fat12_lseek(f,(NativeLength)off);UINT actual=0;
+    if(fr==FR_OK)fr=fat12_read(f,buf,n,&actual);
     *got=actual;
     if(fr!=FR_OK)return fat_status(fr);
     if(actual!=n)return IFS_FS_CORRUPT;
@@ -186,22 +186,22 @@ static int fh_write(void *v,void *token,uint64_t off,const void *buf,uint32_t le
     if(!(h->flags&IFS_FS_OPEN_WRITE) || !common_handle_writable())return IFS_FS_ACCESS;
     if(off>UINT32_MAX || len>UINT32_MAX-off)return IFS_FS_UNSUPPORTED;
     if(!len)return IFS_FS_OK;
-    FIL *f=&h->native.file;
-    int capacity=growth_capacity(f,(FSIZE_t)off+len);if(capacity!=IFS_FS_OK)return capacity;
-    fh_dropmap(h);FSIZE_t original=f_size(f);
-    FRESULT fr=prefer_contiguous(f,(FSIZE_t)off+len);UINT actual=0;
-    if(fr==FR_OK)fr=f_lseek(f,(FSIZE_t)off);
-    if(fr==FR_OK && f_tell(f)!=(FSIZE_t)off){
-        fr=rollback_growth(f,original);if(fr==FR_OK)fr=f_sync(f);
+    NativeFile *f=&h->native.file;
+    int capacity=growth_capacity(f,(NativeLength)off+len);if(capacity!=IFS_FS_OK)return capacity;
+    fh_dropmap(h);NativeLength original=fat12_size(f);
+    NativeStatus fr=prefer_contiguous(f,(NativeLength)off+len);UINT actual=0;
+    if(fr==FR_OK)fr=fat12_lseek(f,(NativeLength)off);
+    if(fr==FR_OK && fat12_tell(f)!=(NativeLength)off){
+        fr=rollback_growth(f,original);if(fr==FR_OK)fr=fat12_sync(f);
         return fr==FR_OK?IFS_FS_NO_SPACE:fat_status(fr);
     }
-    if(fr==FR_OK)fr=f_write(f,buf,len,&actual);
+    if(fr==FR_OK)fr=fat12_write(f,buf,len,&actual);
     *written=actual;
     if(fr==FR_OK && actual<len){
-        FSIZE_t keep=original;if(actual && off+actual>keep)keep=(FSIZE_t)(off+actual);
+        NativeLength keep=original;if(actual && off+actual>keep)keep=(NativeLength)(off+actual);
         fr=rollback_growth(f,keep);
     }
-    FRESULT synced=f_sync(f);
+    NativeStatus synced=fat12_sync(f);
     if(synced!=FR_OK){common_session.mutation_fault=1;return fat_status(synced);}
     return fr==FR_OK && actual<len?IFS_FS_NO_SPACE:fat_status(fr);
 }
@@ -216,7 +216,7 @@ static int fh_append(void *v,void *token,const void *buf,uint32_t len,
     FatHandle *h=fh_lookup(v,token,0);
     if(!h || !common_session_valid(v))return IFS_FS_INVALID;
     if(!(h->flags&IFS_FS_OPEN_WRITE) || !common_handle_writable())return IFS_FS_ACCESS;
-    uint64_t eof=f_size(&h->native.file);
+    uint64_t eof=fat12_size(&h->native.file);
     int rc=fh_write(v,token,eof,buf,len,written);
     if(rc==IFS_FS_OK || *written)*offset=eof;
     return rc;
@@ -227,15 +227,15 @@ static int fh_resize(void *v,void *token,uint64_t size)
     if(!h || !common_session_valid(v))return IFS_FS_INVALID;
     if(!(h->flags&IFS_FS_OPEN_WRITE) || !common_handle_writable())return IFS_FS_ACCESS;
     if(size>UINT32_MAX)return IFS_FS_UNSUPPORTED;
-    FIL *f=&h->native.file;
-    int capacity=growth_capacity(f,(FSIZE_t)size);if(capacity!=IFS_FS_OK)return capacity;
-    fh_dropmap(h);FSIZE_t original=f_size(f);
-    FRESULT fr=prefer_contiguous(f,(FSIZE_t)size);
-    if(fr==FR_OK)fr=f_lseek(f,(FSIZE_t)size);
-    int clipped=fr==FR_OK && f_tell(f)!=(FSIZE_t)size;
-    if(fr==FR_OK && !clipped)fr=f_truncate(f);
+    NativeFile *f=&h->native.file;
+    int capacity=growth_capacity(f,(NativeLength)size);if(capacity!=IFS_FS_OK)return capacity;
+    fh_dropmap(h);NativeLength original=fat12_size(f);
+    NativeStatus fr=prefer_contiguous(f,(NativeLength)size);
+    if(fr==FR_OK)fr=fat12_lseek(f,(NativeLength)size);
+    int clipped=fr==FR_OK && fat12_tell(f)!=(NativeLength)size;
+    if(fr==FR_OK && !clipped)fr=fat12_truncate(f);
     if(clipped){fr=rollback_growth(f,original);if(fr!=FR_OK)clipped=0;}
-    FRESULT synced=f_sync(f);
+    NativeStatus synced=fat12_sync(f);
     if(synced!=FR_OK){common_session.mutation_fault=1;return fat_status(synced);}
     return clipped?IFS_FS_NO_SPACE:fat_status(fr);
 }
@@ -244,7 +244,7 @@ static int fh_sync(void *v,void *token,uint32_t flags)
     FatHandle *h=fh_lookup(v,token,0);
     if(!h || !common_session_valid(v) || (flags&~IFS_FS_SYNC_ALL))return IFS_FS_INVALID;
     if(!(h->flags&IFS_FS_OPEN_WRITE))return IFS_FS_OK;
-    int rc=fat_status(f_sync(&h->native.file));
+    int rc=fat_status(fat12_sync(&h->native.file));
     if(rc!=IFS_FS_OK)common_session.mutation_fault=1;
     return rc;
 }
@@ -260,7 +260,7 @@ static int fh_open_dir(void *v,const char *path,void **out)
     int rc=common_path(path,h->path);
     if(rc!=IFS_FS_OK){fh_free(h);return rc;}
     h->directory=1;
-    FRESULT fr=f_opendir(&h->native.dir,h->path);
+    NativeStatus fr=fat12_opendir(&h->native.dir,h->path);
     if(fr!=FR_OK){fh_free(h);return fat_status(fr);}
     fh_publish(h,out);return IFS_FS_OK;
 }
@@ -270,7 +270,7 @@ static int fh_next_dir(void *v,void *token,IfsFsEntryV2 *out)
     if(!h || !common_session_valid(v) || !out)return IFS_FS_INVALID;
     if(h->ended)return IFS_FS_END;
     if(!h->pending){
-        FILINFO info={0};FRESULT fr=f_readdir(&h->native.dir,&info);
+        NativeInfo info={0};NativeStatus fr=fat12_readdir(&h->native.dir,&info);
         if(fr!=FR_OK)return fat_status(fr);
         if(!info.fname[0]){h->ended=1;return IFS_FS_END;}
         copy_name(h->entry.name,info.fname);
@@ -285,7 +285,7 @@ static int fh_close_dir(void *v,void *token)
 {
     FatHandle *h=fh_lookup(v,token,1);
     if(!h)return IFS_FS_INVALID;
-    int rc=common_session.mutation_fault?IFS_FS_IO_ERROR:fat_status(f_closedir(&h->native.dir));
+    int rc=common_session.mutation_fault?IFS_FS_IO_ERROR:fat_status(fat12_closedir(&h->native.dir));
     fh_forget(h);return rc;
 }
 #define FH_GUARD(name,args,call) static int guarded_##name args { \

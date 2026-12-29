@@ -68,9 +68,9 @@ static int du_find(DeletedScan *d,const char *directory,uint64_t first,
                    int exact,uint64_t *at,uint8_t raw[32],IfsFsDeletedEntryV2 *out)
 {
     char path[4096];int rc=common_path(directory,path);if(rc!=IFS_FS_OK)return rc;
-    DIR dir;FRESULT fr=f_opendir(&dir,path);if(fr!=FR_OK)return fat_status(fr);
+    NativeDirectory dir;NativeStatus fr=fat12_opendir(&dir,path);if(fr!=FR_OK)return fat_status(fr);
     uint32_t cluster=dir.obj.sclust;
-    fr=f_closedir(&dir);if(fr!=FR_OK)return fat_status(fr);
+    fr=fat12_closedir(&dir);if(fr!=FR_OK)return fat_status(fr);
     if(!strcmp(directory,"/"))cluster=0;
     else if(cluster<2u || cluster>=d->g.cluster_count+2u)return IFS_FS_CORRUPT;
     uint64_t ordinal=0;
@@ -147,7 +147,7 @@ static int du_restore(void *ctx,const char *dir,uint64_t cookie,uint32_t fingerp
     memcpy(full,dir,len);if(full[len-1]!='/')full[len++]='/';
     memcpy(full+len,normalized,suffix+1);
     rc=common_path(full,path);if(rc!=IFS_FS_OK)return rc;
-    FILINFO info;FRESULT fr=f_stat(path,&info);
+    NativeInfo info;NativeStatus fr=fat12_stat(path,&info);
     if(fr==FR_OK)return IFS_FS_EXISTS;
     if(fr!=FR_NO_FILE)return fat_status(fr);
     uint64_t errors=0;rc=common_v2_check(ctx,0,&errors);
@@ -171,7 +171,7 @@ static int du_restore(void *ctx,const char *dir,uint64_t cookie,uint32_t fingerp
     if(memcmp(block+off,raw,32)){rc=IFS_FS_NOT_FOUND;goto done;}
     memcpy(block+off,alias,11);block[off+12]&=(uint8_t)~0x18u;
     if(fr_cancel(d.h)){rc=IFS_FS_BUSY;goto done;}
-    IfsFatfsIo transport=device;
+    IfsFat12Io transport=device;
     if(detach()!=0){rc=IFS_FS_IO_ERROR;goto fault;}
     /* Preserve all data bytes. Allocate the hypothesised chain durably
      * before making the deleted entry live. An interruption can leave an

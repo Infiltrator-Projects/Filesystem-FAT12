@@ -73,7 +73,7 @@ compile_module() {
         -std=c11 -fPIC -mno-red-zone -fno-stack-protector -fno-builtin
         -fno-tree-loop-distribute-patterns -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0
         -ffreestanding -fvisibility=hidden -D_GNU_SOURCE -D_FILE_OFFSET_BITS=64
-        -DIFS_FATFS_ONLY=12 -DIFS_CLASSIC_FAT_BITS=12
+        -DIFS_FAT12_ONLY=12 -DIFS_CLASSIC_FAT_BITS=12
     )
     if [[ "$profile" == aggressive ]]; then
         flags+=(-O3 -march=native -mtune=native -flto=auto -mno-avx -mno-avx2 -mno-avx512f -mno-amx-tile)
@@ -83,7 +83,7 @@ compile_module() {
     "${CC:-cc}" "${flags[@]}" -I "$base/module" -I "$base/portable" -I "$root/native/include" \
         -I "$root/src/infiltratr-common/include" -mgeneral-regs-only -fcf-protection=none -nostdlib -shared -Wl,-z,nopack-relative-relocs,-z,noexecstack,-z,max-page-size=4096 -Wl,-Bsymbolic \
         -Wl,-z,defs -Wl,-z,relro -Wl,-z,now -o "$so" "$base/module/fat12_classic_module.c" \
-        "$base/portable/"{fat12_portable_module.c,fat12_engine.c,fat12_unicode.c,fat12_fatfs_libc.c} \
+        "$base/portable/"{fat12_portable_module.c,fat12_intrinsics.c} \
         "-Wl,--version-script=$root/standalone/v2-only.map"
 }
 build_package() {

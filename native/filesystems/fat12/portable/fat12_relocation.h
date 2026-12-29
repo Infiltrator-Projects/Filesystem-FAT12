@@ -502,10 +502,10 @@ static int fr_execute(void *context,void *token,uint64_t *moved)
     rc=ifs_fs_host_read_bytes_v2(h,g->fat_offset,fat,fat_bytes);
     if(rc!=IFS_FS_OK)goto done;
     if(fr_hash(fat,fat_bytes)!=p->fat_digest){rc=IFS_FS_CORRUPT;goto done;}
-    /* FatFs caches cannot coexist with direct provider-owned metadata
+    /* FAT12 caches cannot coexist with direct provider-owned metadata
      * transactions. Close the native mount, retain its callback transport,
      * and remount it only after all checkpoints have completed. */
-    IfsFatfsIo io=device;
+    IfsFat12Io io=device;
     if(detach()!=0){rc=IFS_FS_IO_ERROR;goto done;}
     p->executed=-1;
     rc=fr_schedule(p,h,fat,data,copy,moved);
@@ -671,14 +671,14 @@ static int fr_recover_foreign(void *context,const IfsClassicFatVolume *g,uint64_
             memcpy(path,"0:/F0000000.CHK",16u);
             uint32_t value=id++;
             for(uint32_t k=0u;k<7u;++k){path[10u-k]=hex[value&15u];value>>=4;}
-            FILINFO info={0};FRESULT fr=f_stat(path,&info);
+            NativeInfo info={0};NativeStatus fr=fat12_stat(path,&info);
             if(fr==FR_NO_FILE)break;
             if(fr!=FR_OK){rc=fat_status(fr);goto done;}
         }
     }
     if(fr_cancel(h)){rc=IFS_FS_BUSY;goto done;}
     if(memcmp(fat,mirror,bytes)){
-        IfsFatfsIo transport=device;
+        IfsFat12Io transport=device;
         if(detach()!=0){common_session.mutation_fault=1;rc=IFS_FS_IO_ERROR;goto done;}
         rc=fr_foreign_fat(h,g,fat,mirror);
         if(rc!=IFS_FS_OK || attach(&transport)!=0){
@@ -688,7 +688,7 @@ static int fr_recover_foreign(void *context,const IfsClassicFatVolume *g,uint64_
     /* Once the FAT graph is durable, publish its directory entries.
      * Interrupted publication can leave independent recoverable chains. */
     for(uint32_t n=0u;n<count;++n){
-        FRESULT fr=f_ifs_link_orphan(lost[n].path,lost[n].first,lost[n].bytes);
+        NativeStatus fr=fat12_ifs_link_orphan(lost[n].path,lost[n].first,lost[n].bytes);
         if(fr!=FR_OK){common_session.mutation_fault=1;rc=fat_status(fr);goto done;}
     }
     uint64_t errors=0u;rc=common_v2_check(context,0u,&errors);

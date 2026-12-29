@@ -2,8 +2,8 @@
  * Private, non-versioned FAT12 engine-to-Boot I/O bridge.
  * No historical public filesystem tables; Common is the sole FS ABI.
  */
-#ifndef IFS_FATFS_MODULE_H
-#define IFS_FATFS_MODULE_H
+#ifndef IFS_FAT12_MODULE_H
+#define IFS_FAT12_MODULE_H
 #include <stdint.h>
 typedef struct {
     void *user;
@@ -13,10 +13,10 @@ typedef struct {
     int (*write_at)(void *,uint64_t,const void *,uint32_t);
     int (*flush)(void *);
     uint32_t (*fat_timestamp)(void *);
-} IfsFatfsIo;
+} IfsFat12Io;
 typedef struct {
     char name[768];
     uint32_t bytes;
     uint8_t attributes;
-} IfsFatfsEntry;
+} IfsFat12Entry;
 #endif

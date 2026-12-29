@@ -59,7 +59,7 @@ static int ns_cancel(const NsScan *s)
 {return s->h->cancelled && s->h->cancelled(s->h->context);}
 static unsigned ns_next(const NsScan *s,unsigned c)
 {
-#if IFS_FATFS_ONLY == 12
+#if IFS_FAT12_ONLY == 12
     unsigned n=fat12_meta_u16(s->fat+c+c/2u);
     return c&1u?n>>4:n&0xfffu;
 #else
@@ -68,7 +68,7 @@ static unsigned ns_next(const NsScan *s,unsigned c)
 }
 static unsigned ns_eoc(void)
 {
-#if IFS_FATFS_ONLY == 12
+#if IFS_FAT12_ONLY == 12
     return 0xff8u;
 #else
     return 0xfff8u;
@@ -95,8 +95,8 @@ static unsigned ns_sum(const uint8_t *e)
     for(unsigned i=0;i<11;++i)sum=(((sum&1u)<<7)+(sum>>1)+e[i])&255u;
     return sum;
 }
-extern int ifs_fatfs_native_dbcs_lead(BYTE c);
-extern int ifs_fatfs_native_dbcs_trail(BYTE c);
+extern int fat12_dbcs_lead(BYTE c);
+extern int fat12_dbcs_trail(BYTE c);
 static int ns_name_valid(const uint8_t *e)
 {
     if(e[0]==' ' || e[0]=='.')return 0;
@@ -107,8 +107,8 @@ static int ns_name_valid(const uint8_t *e)
             if(c==' '){padded=1;continue;}
             if(padded)return 0;
             if(i==0 && c==5u)c=0xe5u; /* escaped OEM E5 */
-            if(ifs_fatfs_native_dbcs_lead((BYTE)c)){
-                if(i+1u>=end || !ifs_fatfs_native_dbcs_trail(e[i+1u]))return 0;
+            if(fat12_dbcs_lead((BYTE)c)){
+                if(i+1u>=end || !fat12_dbcs_trail(e[i+1u]))return 0;
                 ++i;continue;
             }
             if(c<32u || c==127u || c=='"' || c=='*' || c=='+' ||
@@ -129,11 +129,11 @@ static void ns_key(const uint8_t *name,uint8_t *key)
         unsigned begin=field?8u:0u,end=field?11u:8u;
         for(unsigned i=begin;i<end;++i){
             unsigned c=name[i];if(i==0 && c==5u)c=0xe5u;
-            unsigned pair=ifs_fatfs_native_dbcs_lead((BYTE)c) &&
-                          i+1u<end && ifs_fatfs_native_dbcs_trail(name[i+1u]);
+            unsigned pair=fat12_dbcs_lead((BYTE)c) &&
+                          i+1u<end && fat12_dbcs_trail(name[i+1u]);
             unsigned oem=pair?(c<<8)|name[i+1u]:c;
-            WCHAR u=ff_oem2uni((WCHAR)oem,short_codepage);
-            unsigned upper=u?ff_uni2oem(ff_wtoupper(u),short_codepage):0u;
+            NativeChar u=fat12_oem2uni((NativeChar)oem,short_codepage);
+            unsigned upper=u?fat12_uni2oem(fat12_wtoupper(u),short_codepage):0u;
             if(upper && ((upper>255u)==pair)){
                 key[i]=(uint8_t)(pair?upper>>8:upper);
                 if(i==0 && key[i]==0xe5u)key[i]=5u;
@@ -265,8 +265,8 @@ static int ns_label_valid(const uint8_t *e)
     for(unsigned j=0;j<11;++j){
         unsigned c=e[j];if(!j && c==5u)c=0xe5u;
         if(c!=' ')nonblank=1;
-        if(ifs_fatfs_native_dbcs_lead((BYTE)c)){
-            if(j+1u>=11u || !ifs_fatfs_native_dbcs_trail(e[j+1u]))return 0;
+        if(fat12_dbcs_lead((BYTE)c)){
+            if(j+1u>=11u || !fat12_dbcs_trail(e[j+1u]))return 0;
             ++j;continue;
         }
         if(c<32u || c==127u || c=='"' || c=='*' || c=='+' || c==',' ||
@@ -396,7 +396,7 @@ static int ns_scan(void *context,int repair,uint64_t *errors)
     s.limit=s.g.cluster_count+2u;
     size_t bytes=(size_t)s.g.sectors_per_fat*s.g.bytes_per_sector;
     /* Only the live FAT entries are needed; ignore arbitrary table padding. */
-    size_t used=IFS_FATFS_ONLY==12?((size_t)(s.limit-1u)+(s.limit-1u)/2u+2u):(size_t)s.limit*2u;
+    size_t used=IFS_FAT12_ONLY==12?((size_t)(s.limit-1u)+(s.limit-1u)/2u+2u):(size_t)s.limit*2u;
     if(used>bytes)return IFS_FS_CORRUPT;
     s.fat=h->allocate(h->context,used);
     size_t seen_bytes=(s.limit+7u)/8u;
@@ -432,7 +432,7 @@ static int ns_scan(void *context,int repair,uint64_t *errors)
         if(memcmp(raw,p->before,32)){rc=IFS_FS_CORRUPT;goto done;}
     }
     if(ns_cancel(&s)){rc=IFS_FS_BUSY;goto done;}
-    IfsFatfsIo transport=device;
+    IfsFat12Io transport=device;
     if(detach()!=0){rc=IFS_FS_IO_ERROR;goto fault;}
     for(NsPatch *p=s.patches;p;p=p->next){
         rc=ifs_fs_host_write_bytes_v2(h,p->at,p->after,32);if(rc!=IFS_FS_OK)goto fault;

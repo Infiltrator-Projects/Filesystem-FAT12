@@ -178,7 +178,7 @@ static int fr_repair_chains(void *context,uint64_t *repaired)
         if(memcmp(block+q->offset,q->before,32u)){rc=IFS_FS_CORRUPT;goto done;}
     }
     if(fr_cancel(h)){rc=IFS_FS_BUSY;goto done;}
-    IfsFatfsIo transport=device;
+    IfsFat12Io transport=device;
     if(detach()!=0){rc=IFS_FS_IO_ERROR;goto fault;}
     /* Copy and verify all shared payload into originally free clusters
      * before publishing any allocation or directory change. The source
@@ -250,10 +250,10 @@ static int fr_trim(void *context,uint64_t at,uint64_t length)
     if(errors)return IFS_FS_CORRUPT;
     uint32_t first=2u+(uint32_t)((at-g.data_offset)/g.cluster_bytes);
     uint32_t last=2u+(uint32_t)((at+length-1u-g.data_offset)/g.cluster_bytes);
-    FIL table={0};table.obj.fs=&volume;
+    NativeFile table={0};table.obj.fs=&volume;
     for(uint32_t c=first;c<=last;++c){
         if(fr_cancel(h))return IFS_FS_BUSY;
-        DWORD next=ifs_fatfs_native_next_cluster(&table,c);
+        DWORD next=fat12_next_cluster(&table,c);
         if(next==UINT32_MAX)return IFS_FS_IO_ERROR;
         if(next)return IFS_FS_ACCESS;
     }

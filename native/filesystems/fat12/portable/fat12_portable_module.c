@@ -1,13 +1,12 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
- * Adapter for source-owned ChaN FatFs R0.16 patch2. Multiple isolated leases per
+ * Infiltrator FAT12 provider. Multiple isolated leases per
  * standalone module: caller must ensure exclusive media ownership. Common V2
  * rejects overlapping operations with BUSY. A .so is not a Linux VFS mount or EFI driver.
  * Common exposes the one filesystem interface including formatting.
  */
 #include "fat12_portable_module.h"
 #include <infiltratr/filesystem_partition_provider_v2.h>
-#include "fat12_engine.h"
-#include "fat12_diskio.h"
+#include "fat12_native.h"
 #include "fat12_classic_module.h"
 #include "infiltratr/filesystem_module_v2.h"
 #include "infiltratr/filesystem_media_v2.h"
@@ -44,21 +43,22 @@ static int v2_leave_operation(int rc)
 }
 
 
-/* Source-owned FatFs internal allocation-chain accessor. */
-extern DWORD ifs_fatfs_native_next_cluster(FIL *file, DWORD cluster);
+/* Source-owned FAT12 internal allocation-chain accessor. */
+static int fat12_closedir(NativeDirectory *dir);
+extern DWORD fat12_next_cluster(NativeFile *file, DWORD cluster);
 
 
 #define REQUIRED_FS FS_FAT12
 #define FS_ID "fat12"
 
-static IfsFatfsIo device;
-static FATFS volume;
+static IfsFat12Io device;
+static NativeVolume volume;
 /* Operation-local read-ahead of the native allocation table. Do not retain
  * speculative data across a lease switch, a detach or a direct media write.
  * A failed speculative read falls back to the exact requested sector. */
 #define FAT_READ_AHEAD_SECTORS 8u
 static uint8_t fat_read_ahead[FAT_READ_AHEAD_SECTORS*4096u];
-static LBA_t fat_read_ahead_first;
+static NativeSector fat_read_ahead_first;
 static UINT fat_read_ahead_count;
 static int common_read_failure=IFS_FS_OK;
 static int allocation_verified;
@@ -70,7 +70,7 @@ static int32_t fat_civil_offset_minutes;
 static uint32_t fat_repair_copy;
 /* Original DOS naming is the default. VFAT is an explicit per-lease policy. */
 static uint32_t fat_allow_vfat;
-int ifs_fatfs_allow_vfat(void){return fat_allow_vfat!=0u;}
+int fat12_allow_vfat(void){return fat_allow_vfat!=0u;}
 static int format_preview;
 static int preview_boot_seen;
 static uint8_t preview_boot[512];
@@ -78,15 +78,15 @@ static uint8_t preview_boot[512];
 static uint8_t *format_boot_target;
 static int format_boot_captured;
 /* A bounded, mount-local sequential directory cursor. Never retain a
- * FatFs directory across a media mutation or a native detach. */
-static DIR listing_dir;
+ * FAT12 directory across a media mutation or a native detach. */
+static NativeDirectory listing_dir;
 static char listing_path[4096];
-static IfsFatfsEntry listing_entry;
+static IfsFat12Entry listing_entry;
 static uint32_t listing_index;
 static int listing_open,listing_valid,listing_have_entry,listing_end;
 static void listing_reset(void)
 {
-    if(listing_open)(void)f_closedir(&listing_dir);
+    if(listing_open)(void)fat12_closedir(&listing_dir);
     listing_open=listing_valid=listing_have_entry=listing_end=0;
     listing_index=0u;
 }
@@ -108,15 +108,15 @@ static int io_valid(uint64_t sector, UINT count)
            n <= device.partition_bytes - sector * device.sector_bytes &&
            n <= UINT32_MAX;
 }
-DSTATUS disk_initialize(BYTE pdrv)
+NativeDriveStatus disk_initialize(BYTE pdrv)
 {
     return pdrv == 0 && bound && sector_valid() ? 0 : STA_NOINIT;
 }
-DSTATUS disk_status(BYTE pdrv)
+NativeDriveStatus disk_status(BYTE pdrv)
 {
     return disk_initialize(pdrv);
 }
-DRESULT disk_read(BYTE pdrv, BYTE *dst, LBA_t sector, UINT count)
+NativeTransferResult disk_read(BYTE pdrv, BYTE *dst, NativeSector sector, UINT count)
 {
     if (pdrv || !dst || !io_valid((uint64_t)sector, count))
         return RES_PARERR;
@@ -145,7 +145,7 @@ DRESULT disk_read(BYTE pdrv, BYTE *dst, LBA_t sector, UINT count)
                           dst, count*device.sector_bytes) == 0 ?
            RES_OK : RES_ERROR;
 }
-DRESULT disk_write(BYTE pdrv, const BYTE *src, LBA_t sector, UINT count)
+NativeTransferResult disk_write(BYTE pdrv, const BYTE *src, NativeSector sector, UINT count)
 {
     if (pdrv || !src || !io_valid((uint64_t)sector, count))
         return RES_PARERR;
@@ -168,7 +168,7 @@ DRESULT disk_write(BYTE pdrv, const BYTE *src, LBA_t sector, UINT count)
                            src, count*device.sector_bytes) == 0 ?
            RES_OK : RES_ERROR;
 }
-DRESULT disk_ioctl(BYTE pdrv, BYTE command, void *out)
+NativeTransferResult disk_ioctl(BYTE pdrv, BYTE command, void *out)
 {
     if (pdrv || !bound || !sector_valid()) return RES_PARERR;
     switch (command) {
@@ -177,7 +177,7 @@ DRESULT disk_ioctl(BYTE pdrv, BYTE command, void *out)
         return device.flush(device.user) == 0 ? RES_OK : RES_ERROR;
     case GET_SECTOR_COUNT:
         if (!out) return RES_PARERR;
-        *(LBA_t *)out = (LBA_t)(device.partition_bytes/device.sector_bytes);
+        *(NativeSector *)out = (NativeSector)(device.partition_bytes/device.sector_bytes);
         return RES_OK;
     case GET_SECTOR_SIZE:
         if (!out) return RES_PARERR;
@@ -195,21 +195,8 @@ DWORD get_fattime(void)
     return bound && device.fat_timestamp ?
            (DWORD)device.fat_timestamp(device.user) : 0u;
 }
-/* The historical geometry is consumed by the actual FatFs mount engine.
- * No virtual BPB, substituted sector, or on-disk boot upgrade is needed. */
-int ifs_fatfs_native_dos1_geometry(FATFS *fs)
-{
-    IfsClassicFatIo io={device.read_at,device.user,device.partition_bytes};
-    IfsClassicFatVolume g;
-    if(device.sector_bytes!=512u || ifs_classic_fat_probe_dos1(&io,&g))return 0;
-    fs->volbase=0;fs->fatbase=(LBA_t)(g.fat_offset/512u);
-    fs->dirbase=(LBA_t)(g.root_offset/512u);
-    fs->database=(LBA_t)(g.data_offset/512u);
-    fs->n_fatent=g.cluster_count+2u;fs->fsize=g.sectors_per_fat;
-    fs->n_fats=g.fat_copies;fs->n_rootdir=(WORD)g.root_entries;fs->csize=g.sectors_per_cluster;
-    fs->last_clst=fs->free_clst=0xffffffffu;fs->fsi_flag=0x80u;
-    return 1;
-}
+#include "fat12_native.inc"
+
 static int mounted_bounds_valid(void)
 {
     uint8_t bpb[4096];
@@ -236,18 +223,18 @@ static int mounted_bounds_valid(void)
              (uint64_t)(volume.n_fatent-2u)*volume.csize;
     return data_end<=(uint64_t)volume.volbase+sectors;
 }
-static int attach(const IfsFatfsIo *io)
+static int attach(const IfsFat12Io *io)
 {
     fat_read_ahead_count=0;allocation_verified=0;
     if (bound || selected || !io) return -1;
     device = *io;
     bound = 1;
-    if (!sector_valid() || f_setcp(short_codepage)!=FR_OK ||
-        f_mount(&volume, "0:", 1) != FR_OK ||
+    if (!sector_valid() || fat12_setcp(short_codepage)!=FR_OK ||
+        fat12_mount(&volume, "0:", 1) != FR_OK ||
         volume.fs_type != REQUIRED_FS || volume.n_fatent<3u ||
         !mounted_bounds_valid() ||
         volume.n_fatent-2u>=4085u) {
-        (void)f_mount(0, "0:", 0);
+        (void)fat12_mount(0, "0:", 0);
         bound = 0;
         return -1;
     }
@@ -259,7 +246,7 @@ static int detach(void)
     fat_read_ahead_count=0;allocation_verified=0;
     if (!selected) return -1;
     listing_reset();
-    if (f_mount(0, "0:", 0) != FR_OK) return -1;
+    if (fat12_mount(0, "0:", 0) != FR_OK) return -1;
     selected = 0;
     bound = 0;
     return 0;
@@ -267,7 +254,7 @@ static int detach(void)
 /* Translate the native engine's result at the provider boundary. FR_DENIED
  * is ambiguous (permissions, nonempty directory, or a full directory);
  * only an observed short write or clipped seek is definitely NO_SPACE. */
-static int fat_status(FRESULT result)
+static int fat_status(NativeStatus result)
 {
     switch(result) {
     case FR_OK: return IFS_FS_OK;
@@ -284,30 +271,30 @@ static int fat_status(FRESULT result)
 }
 static int create_file(const char *path)
 {
-    FIL f;
+    NativeFile f;
     if (!selected || !path) return IFS_FS_INVALID;
-    FRESULT result=f_open(&f,path,FA_WRITE|FA_CREATE_NEW);
+    NativeStatus result=fat12_open(&f,path,FA_WRITE|FA_CREATE_NEW);
     if (result!=FR_OK) return fat_status(result);
-    return fat_status(f_close(&f));
+    return fat_status(fat12_close(&f));
 }
 static int file_read(const char *path,uint32_t offset,void *buffer,uint32_t n)
 {
-    FIL f;
+    NativeFile f;
     UINT got=0;
     if (!selected || !path || (!buffer && n)) return IFS_FS_INVALID;
-    FRESULT result=f_open(&f,path,FA_READ);
+    NativeStatus result=fat12_open(&f,path,FA_READ);
     if (result!=FR_OK) return fat_status(result);
     int rc=IFS_FS_OK;
-    if (offset>f_size(&f) || n>f_size(&f)-(FSIZE_t)offset)
+    if (offset>fat12_size(&f) || n>fat12_size(&f)-(NativeLength)offset)
         rc=IFS_FS_INVALID;
-    else if ((result=f_lseek(&f,(FSIZE_t)offset))!=FR_OK)
+    else if ((result=fat12_lseek(&f,(NativeLength)offset))!=FR_OK)
         rc=fat_status(result);
     else if (n) {
-        result=f_read(&f,buffer,n,&got);
+        result=fat12_read(&f,buffer,n,&got);
         rc=result!=FR_OK?fat_status(result):
            (got==n?IFS_FS_OK:IFS_FS_CORRUPT);
     }
-    result=f_close(&f);
+    result=fat12_close(&f);
     if (result!=FR_OK && rc==IFS_FS_OK) rc=fat_status(result);
     return rc;
 }
@@ -318,16 +305,16 @@ static int file_read(const char *path,uint32_t offset,void *buffer,uint32_t n)
 /* Reject impossible growth before allocating a gap or changing the
  * existing payload. The engine's free-cluster count is maintained by its
  * allocator and this check runs under the exclusive provider gate. */
-static int growth_capacity(FIL *file,FSIZE_t end)
+static int growth_capacity(NativeFile *file,NativeLength end)
 {
-    if(end<=f_size(file))return IFS_FS_OK;
+    if(end<=fat12_size(file))return IFS_FS_OK;
     uint64_t unit=(uint64_t)volume.csize*device.sector_bytes;
     if(!unit)return IFS_FS_CORRUPT;
-    uint64_t old=((uint64_t)f_size(file)+unit-1u)/unit;
+    uint64_t old=((uint64_t)fat12_size(file)+unit-1u)/unit;
     uint64_t need=((uint64_t)end+unit-1u)/unit;
     if(need<=old)return IFS_FS_OK;
-    DWORD free_clusters=0;FATFS *fs=NULL;
-    FRESULT fr=f_getfree("0:",&free_clusters,&fs);
+    DWORD free_clusters=0;NativeVolume *fs=NULL;
+    NativeStatus fr=fat12_getfree("0:",&free_clusters,&fs);
     if(fr!=FR_OK)return fat_status(fr);
     if(fs!=&volume)return IFS_FS_CORRUPT;
     return need-old>free_clusters?IFS_FS_NO_SPACE:IFS_FS_OK;
@@ -337,53 +324,53 @@ static int growth_capacity(FIL *file,FSIZE_t end)
  * gap or unused extension while the engine remains usable. A transport
  * failure instead faults the lease: further writes must not be attempted
  * against uncertain durability. */
-static FRESULT rollback_growth(FIL *file,FSIZE_t keep)
+static NativeStatus rollback_growth(NativeFile *file,NativeLength keep)
 {
-    if(f_size(file)<=keep)return FR_OK;
-    FRESULT fr=f_lseek(file,keep);
-    if(fr==FR_OK && f_tell(file)!=keep)return FR_INT_ERR;
-    if(fr==FR_OK)fr=f_truncate(file);
-    if(fr==FR_OK)fr=f_sync(file);
+    if(fat12_size(file)<=keep)return FR_OK;
+    NativeStatus fr=fat12_lseek(file,keep);
+    if(fr==FR_OK && fat12_tell(file)!=keep)return FR_INT_ERR;
+    if(fr==FR_OK)fr=fat12_truncate(file);
+    if(fr==FR_OK)fr=fat12_sync(file);
     return fr;
 }
 
-static FRESULT prefer_contiguous(FIL *f,FSIZE_t end)
+static NativeStatus prefer_contiguous(NativeFile *f,NativeLength end)
 {
     uint32_t unit=(uint32_t)volume.csize*device.sector_bytes;
-    if(!unit || f_size(f) || end<=unit)return FR_OK;
-    FRESULT fr=f_expand(f,end,0);
+    if(!unit || fat12_size(f) || end<=unit)return FR_OK;
+    NativeStatus fr=fat12_expand(f,end,0);
     return fr==FR_DENIED?FR_OK:fr;
 }
 static int file_write(const char *path,uint32_t offset,const void *buffer,uint32_t n)
 {
-    FIL f;
+    NativeFile f;
     UINT written=0;
     if (!selected || !path || (!buffer && n) || n>UINT32_MAX-offset)
         return IFS_FS_INVALID;
-    FRESULT result=f_open(&f,path,FA_WRITE|FA_OPEN_EXISTING);
+    NativeStatus result=fat12_open(&f,path,FA_WRITE|FA_OPEN_EXISTING);
     if (result!=FR_OK) return fat_status(result);
     /* A zero-length write validates the open but must not allocate a gap,
      * extend the file, change timestamps or consume free clusters. */
-    if(!n)return fat_status(f_close(&f));
-    FSIZE_t original=f_size(&f);
+    if(!n)return fat_status(fat12_close(&f));
+    NativeLength original=fat12_size(&f);
     /* A full volume can clip a successful seek or short-write. Report
      * exhaustion distinctly and never write at a clipped file offset. */
-    int rc=growth_capacity(&f,(FSIZE_t)offset+n);
-    if(rc==IFS_FS_OK)rc=fat_status(prefer_contiguous(&f,(FSIZE_t)offset+n));
-    if(rc==IFS_FS_OK)rc=fat_status(f_lseek(&f,(FSIZE_t)offset));
-    if (rc==IFS_FS_OK && f_tell(&f)!=(FSIZE_t)offset)
+    int rc=growth_capacity(&f,(NativeLength)offset+n);
+    if(rc==IFS_FS_OK)rc=fat_status(prefer_contiguous(&f,(NativeLength)offset+n));
+    if(rc==IFS_FS_OK)rc=fat_status(fat12_lseek(&f,(NativeLength)offset));
+    if (rc==IFS_FS_OK && fat12_tell(&f)!=(NativeLength)offset)
         rc=IFS_FS_NO_SPACE;
     if (rc==IFS_FS_OK && n) {
-        result=f_write(&f,buffer,n,&written);
+        result=fat12_write(&f,buffer,n,&written);
         rc=result!=FR_OK?fat_status(result):
            (written==n?IFS_FS_OK:IFS_FS_NO_SPACE);
     }
-    if(rc==IFS_FS_NO_SPACE && f_size(&f)>original){
-        FRESULT undone=rollback_growth(&f,original);
+    if(rc==IFS_FS_NO_SPACE && fat12_size(&f)>original){
+        NativeStatus undone=rollback_growth(&f,original);
         if(undone!=FR_OK)rc=fat_status(undone);
     }
-    if (rc==IFS_FS_OK) rc=fat_status(f_sync(&f));
-    result=f_close(&f);
+    if (rc==IFS_FS_OK) rc=fat_status(fat12_sync(&f));
+    result=fat12_close(&f);
     /* A failed close may mean a partially committed write, even when
      * the original operation stopped for lack of space. */
     if (result!=FR_OK) rc=fat_status(result);
@@ -391,48 +378,48 @@ static int file_write(const char *path,uint32_t offset,const void *buffer,uint32
 }
 static int file_truncate(const char *path,uint32_t bytes)
 {
-    FIL f;
+    NativeFile f;
     if (!selected || !path) return IFS_FS_INVALID;
-    FRESULT result=f_open(&f,path,FA_WRITE|FA_OPEN_EXISTING);
+    NativeStatus result=fat12_open(&f,path,FA_WRITE|FA_OPEN_EXISTING);
     if (result!=FR_OK) return fat_status(result);
-    FSIZE_t original=f_size(&f);
-    int rc=growth_capacity(&f,(FSIZE_t)bytes);
-    if(rc==IFS_FS_OK)rc=fat_status(prefer_contiguous(&f,(FSIZE_t)bytes));
-    if(rc==IFS_FS_OK)rc=fat_status(f_lseek(&f,(FSIZE_t)bytes));
-    if (rc==IFS_FS_OK && f_tell(&f)!=(FSIZE_t)bytes) rc=IFS_FS_NO_SPACE;
-    if (rc==IFS_FS_OK) rc=fat_status(f_truncate(&f));
-    if(rc==IFS_FS_NO_SPACE && f_size(&f)>original){
-        FRESULT undone=rollback_growth(&f,original);
+    NativeLength original=fat12_size(&f);
+    int rc=growth_capacity(&f,(NativeLength)bytes);
+    if(rc==IFS_FS_OK)rc=fat_status(prefer_contiguous(&f,(NativeLength)bytes));
+    if(rc==IFS_FS_OK)rc=fat_status(fat12_lseek(&f,(NativeLength)bytes));
+    if (rc==IFS_FS_OK && fat12_tell(&f)!=(NativeLength)bytes) rc=IFS_FS_NO_SPACE;
+    if (rc==IFS_FS_OK) rc=fat_status(fat12_truncate(&f));
+    if(rc==IFS_FS_NO_SPACE && fat12_size(&f)>original){
+        NativeStatus undone=rollback_growth(&f,original);
         if(undone!=FR_OK)rc=fat_status(undone);
     }
-    if (rc==IFS_FS_OK) rc=fat_status(f_sync(&f));
-    result=f_close(&f);
+    if (rc==IFS_FS_OK) rc=fat_status(fat12_sync(&f));
+    result=fat12_close(&f);
     if (result!=FR_OK) rc=fat_status(result);
     return rc;
 }
 static int make_dir(const char *path)
-{ return selected && path?fat_status(f_mkdir(path)):IFS_FS_INVALID; }
+{ return selected && path?fat_status(fat12_mkdir(path)):IFS_FS_INVALID; }
 static int remove_path(const char *path)
-{ return selected && path?fat_status(f_unlink(path)):IFS_FS_INVALID; }
-/* FatFs does not reject moving a FAT directory under its own descendants.
+{ return selected && path?fat_status(fat12_unlink(path)):IFS_FS_INVALID; }
+/* Reject moving a FAT directory under its own descendants.
  * Follow the destination parent's on-media '..' chain by cluster identity;
  * comparing path strings would miss short-name aliases and case differences.
  * Refuse malformed chains and excessive path lengths rather than mutating. */
 static int rename_directory_safe(const char *from,const char *to)
 {
-    FILINFO source_info;
-    DIR source_dir,parent_dir;
+    NativeInfo source_info;
+    NativeDirectory source_dir,parent_dir;
     DWORD source_cluster,parent_cluster;
     char parent[4096];
     uint8_t sector[4096];
     unsigned length=0,last_separator=0,has_separator=0;
-    FRESULT fr=f_stat(from,&source_info);
+    NativeStatus fr=fat12_stat(from,&source_info);
     if(fr!=FR_OK)return fat_status(fr);
     if(!(source_info.fattrib & AM_DIR))return IFS_FS_OK;
-    fr=f_opendir(&source_dir,from);
+    fr=fat12_opendir(&source_dir,from);
     if(fr!=FR_OK)return fat_status(fr);
     source_cluster=source_dir.obj.sclust;
-    fr=f_closedir(&source_dir);
+    fr=fat12_closedir(&source_dir);
     if(fr!=FR_OK)return fat_status(fr);
     if(source_cluster<2u || source_cluster>=volume.n_fatent)return IFS_FS_CORRUPT;
     while (to[length]) {
@@ -451,16 +438,16 @@ static int rename_directory_safe(const char *from,const char *to)
         /* A path without a separator is relative to volume zero's root. */
         parent[0]='/'; parent[1]='\0';
     }
-    fr=f_opendir(&parent_dir,parent);
+    fr=fat12_opendir(&parent_dir,parent);
     if(fr!=FR_OK)return fat_status(fr);
     parent_cluster=parent_dir.obj.sclust;
-    fr=f_closedir(&parent_dir);
+    fr=fat12_closedir(&parent_dir);
     if(fr!=FR_OK)return fat_status(fr);
     for(DWORD steps=0;parent_cluster!=0u && steps<volume.n_fatent;++steps) {
-        LBA_t first_sector;
+        NativeSector first_sector;
         if(parent_cluster==source_cluster)return IFS_FS_INVALID;
         if(parent_cluster<2u || parent_cluster>=volume.n_fatent)return IFS_FS_CORRUPT;
-        first_sector=volume.database+(LBA_t)(parent_cluster-2u)*volume.csize;
+        first_sector=volume.database+(NativeSector)(parent_cluster-2u)*volume.csize;
         if(disk_read(0,sector,first_sector,1)!=RES_OK)return IFS_FS_IO_ERROR;
         if(sector[0]!='.' || sector[1]!=' ' || !(sector[11]&AM_DIR) ||
            sector[32]!='.' || sector[33]!='.' || sector[34]!=' ' ||
@@ -475,7 +462,7 @@ static int rename_directory_safe(const char *from,const char *to)
 static int rename_path(const char *from,const char *to) {
     if(!selected || !from || !to)return IFS_FS_INVALID;
     int rc=rename_directory_safe(from,to);
-    return rc==IFS_FS_OK?fat_status(f_rename(from,to)):rc;
+    return rc==IFS_FS_OK?fat_status(fat12_rename(from,to)):rc;
 }
 static void copy_name(char out[768],const char *in)
 {
@@ -483,10 +470,10 @@ static void copy_name(char out[768],const char *in)
     while (i<767u && in[i]) {out[i]=in[i];++i;}
     out[i]='\0';
 }
-static int stat_path(const char *path, IfsFatfsEntry *out)
+static int stat_path(const char *path, IfsFat12Entry *out)
 {
-    FILINFO i;
-    if (!selected || !path || !out || f_stat(path,&i)!=FR_OK) return -1;
+    NativeInfo i;
+    if (!selected || !path || !out || fat12_stat(path,&i)!=FR_OK) return -1;
     copy_name(out->name,i.fname);
     out->bytes=(uint32_t)i.fsize;
     out->attributes=i.fattrib;
@@ -496,22 +483,22 @@ static int stat_path(const char *path, IfsFatfsEntry *out)
  * rather than scanning entries 0..N for every index. Same-index retries
  * (e.g. a larger output buffer) return the cached record. Backward
  * seeks, path changes, writes and unmounts reset the cursor. */
-static int nth_dir_entry(const char *path,uint32_t nth,IfsFatfsEntry *out)
+static int nth_dir_entry(const char *path,uint32_t nth,IfsFat12Entry *out)
 {
-    FILINFO i;
+    NativeInfo i;
     if(!selected || !path || !out)return -1;
     if(!listing_valid || strcmp(path,listing_path) ||
        (listing_have_entry && nth<listing_index)){
         listing_reset();
         size_t len=strlen(path);
-        if(len>=sizeof listing_path || f_opendir(&listing_dir,path)!=FR_OK)return -1;
+        if(len>=sizeof listing_path || fat12_opendir(&listing_dir,path)!=FR_OK)return -1;
         memcpy(listing_path,path,len+1u);
         listing_open=listing_valid=1;
     }
     if(listing_have_entry && nth==listing_index){*out=listing_entry;return 0;}
     if(listing_end)return 1;
     for(;;){
-        if(f_readdir(&listing_dir,&i)!=FR_OK){listing_reset();return -1;}
+        if(fat12_readdir(&listing_dir,&i)!=FR_OK){listing_reset();return -1;}
         if(!i.fname[0]){listing_end=1;return 1;}
         if(listing_have_entry)++listing_index;
         listing_have_entry=1;
@@ -618,25 +605,24 @@ done:
     h->release(h->context,table);return rc;
 }
 
-static int format_volume(const IfsFatfsIo *io,uint32_t cluster_bytes,const char *label,
+static int format_volume(const IfsFat12Io *io,uint32_t cluster_bytes,const char *label,
                          uint32_t roots,uint32_t copies,uint32_t flags)
 {
     uint8_t work[4096],boot_image[4096];
     uint8_t *bad=NULL;uint32_t clusters=0,bad_count=0;
     const IfsFsHostRuntimeV2 *h=io?io->user:NULL;
     int result=IFS_FS_IO_ERROR;
-    MKFS_PARM options={FM_FAT|FM_SFD,(BYTE)(copies?copies:2u),1u,(UINT)(roots?roots:512u),0u};
+    NativeFormat options={FM_FAT|FM_SFD,(BYTE)(copies?copies:2u),1u,(UINT)(roots?roots:512u),0u};
     if (bound || selected) return IFS_FS_BUSY;
     if(!io || !h)return IFS_FS_INVALID;
     device=*io;
     bound=1;
-    if (!sector_valid() || f_setcp(short_codepage)!=FR_OK) goto done;
+    if (!sector_valid() || fat12_setcp(short_codepage)!=FR_OK) goto done;
     if (cluster_bytes && (cluster_bytes<device.sector_bytes ||
         cluster_bytes>65536u ||
         (cluster_bytes & (cluster_bytes-1u)))) goto done;
     /* Select the smallest valid allocation unit for the requested FAT
-     * width. FatFs's unqualified default chooses FAT16 for large volumes
-     * such as larger FAT12 partitions. Each candidate is a pure
+     * width and bounds. Each candidate is a pure
      * dry run: disk_read rejects all calls and disk_write records only the
      * proposed BPB. No media writes occur until width is independently
      * validated against FAT12's strict cluster-count boundary. */
@@ -646,7 +632,7 @@ static int format_volume(const IfsFatfsIo *io,uint32_t cluster_bytes,const char 
         options.au_size=candidate;
         preview_boot_seen=0;
         format_preview=1;
-        if (f_mkfs("0:",&options,work,sizeof work)==FR_OK &&
+        if (fat12_mkfs("0:",&options,work,sizeof work)==FR_OK &&
             preview_matches_format() && (!roots || boot16(17u)==roots) &&
             (!copies || preview_boot[16u]==copies) &&
             (!cluster_bytes || (uint64_t)preview_boot[13u]*device.sector_bytes==cluster_bytes)) {
@@ -677,7 +663,7 @@ static int format_volume(const IfsFatfsIo *io,uint32_t cluster_bytes,const char 
        disk_write(0,work,2u,1u)!=RES_OK ||
        disk_ioctl(0,CTRL_SYNC,NULL)!=RES_OK)goto done;
     if(bad){format_boot_target=boot_image;format_boot_captured=0;}
-    FRESULT formatted=f_mkfs("0:",&options,work,sizeof work);
+    NativeStatus formatted=fat12_mkfs("0:",&options,work,sizeof work);
     format_boot_target=NULL;
     if(formatted!=FR_OK)goto done;
     if(bad){
@@ -689,15 +675,15 @@ static int format_volume(const IfsFatfsIo *io,uint32_t cluster_bytes,const char 
         if(disk_write(0,boot_image,0,1)!=RES_OK || disk_ioctl(0,CTRL_SYNC,NULL)!=RES_OK)goto done;
     }
     /* Confirm that the completed on-media result is the named variant. */
-    if (f_mount(&volume,"0:",1)!=FR_OK || volume.fs_type!=REQUIRED_FS ||
+    if (fat12_mount(&volume,"0:",1)!=FR_OK || volume.fs_type!=REQUIRED_FS ||
         volume.n_fatent<3u || !mounted_bounds_valid())
         goto done;
-    if (label && label[0] && f_setlabel(label)!=FR_OK) goto done;
+    if (label && label[0] && fat12_setlabel(label)!=FR_OK) goto done;
     result=IFS_FS_OK;
 done:
     format_preview=0;format_boot_target=NULL;format_boot_captured=0;
     if(bad)h->release(h->context,bad);
-    (void)f_mount(0,"0:",0);
+    (void)fat12_mount(0,"0:",0);
     bound=0;
     return result;
 }
@@ -706,11 +692,11 @@ static int set_attributes(const char *path,uint8_t attributes,uint8_t mask)
     const uint8_t valid=AM_RDO|AM_HID|AM_SYS|AM_ARC;
     return selected && path && mask && !(mask & (uint8_t)~valid) &&
            !(attributes & (uint8_t)~valid) &&
-           f_chmod(path,attributes,mask)==FR_OK?0:-1;
+           fat12_chmod(path,attributes,mask)==FR_OK?0:-1;
 }
 static int set_modified_time(const char *path,uint16_t date,uint16_t time)
 {
-    FILINFO info={0};
+    NativeInfo info={0};
     unsigned year=1980u+(date>>9),month=(date>>5)&15u,day=date&31u;
     unsigned hour=time>>11,minute=(time>>5)&63u,second=time&31u;
     static const uint8_t days[]={0u,31u,28u,31u,30u,31u,30u,31u,31u,30u,31u,30u,31u};
@@ -721,14 +707,14 @@ static int set_modified_time(const char *path,uint16_t date,uint16_t time)
     if (month==2u && (year%4u==0u && (year%100u!=0u || year%400u==0u))) ++max_day;
     if (day>max_day) return -1;
     info.fdate=date; info.ftime=time;
-    return f_utime(path,&info)==FR_OK?0:-1;
+    return fat12_utime(path,&info)==FR_OK?0:-1;
 }
 static int volume_space(uint64_t *total,uint64_t *free_bytes)
 {
-    FATFS *fs=0;
+    NativeVolume *fs=0;
     DWORD free_clusters=0;
     if (!selected || !total || !free_bytes ||
-        f_getfree("0:",&free_clusters,&fs)!=FR_OK || fs!=&volume ||
+        fat12_getfree("0:",&free_clusters,&fs)!=FR_OK || fs!=&volume ||
         volume.n_fatent<2u || free_clusters>volume.n_fatent-2u) return -1;
     *total=(uint64_t)(volume.n_fatent-2u)*volume.csize*device.sector_bytes;
     *free_bytes=(uint64_t)free_clusters*volume.csize*device.sector_bytes;
@@ -736,15 +722,15 @@ static int volume_space(uint64_t *total,uint64_t *free_bytes)
 }
 static int get_modified_time(const char *path,uint16_t *date,uint16_t *time)
 {
-    FILINFO info;
-    if (!selected || !path || !date || !time || f_stat(path,&info)!=FR_OK)
+    NativeInfo info;
+    if (!selected || !path || !date || !time || fat12_stat(path,&info)!=FR_OK)
         return -1;
     *date=info.fdate;
     *time=info.ftime;
     return 0;
 }
 /* Common V2 is the only exported FAT12 filesystem interface.
- * The FAT12 integrity scanner validates geometry; one FatFs engine owns
+ * The FAT12 integrity scanner validates geometry; one FAT12 engine owns
  * all mounts, file operations and formatting. No legacy API tables. */
 /* Format probes also issue short byte reads, so every engine request must
  * pass through the bounded sector adapter required by the Common V2 host. */
@@ -791,7 +777,7 @@ static int guarded_common_probe(const IfsFsHostRuntimeV2 *host,
     return v2_leave_operation(common_probe(host,detected_variant));
 }
 
-/* FatFs converts media failures into FRESULT; retain their originating V2
+/* FAT12 converts media failures into NativeStatus; retain their originating V2
  * error so STAT never disguises a failed firmware read as a missing file. */
 
 static int common_read(void *context, uint64_t offset,
@@ -883,7 +869,7 @@ static int common_select_codepage(const IfsFsHostRuntimeV2 *host,uint32_t *forma
     }else if(rc!=IFS_FS_NOT_FOUND)return rc;
     uint32_t page=ifs_fs_host_legacy_codepage_v2(host);
     if(!page)page=437u;
-    if(page>UINT16_MAX || f_setcp((WORD)page)!=FR_OK)return IFS_FS_UNSUPPORTED;
+    if(page>UINT16_MAX || fat12_setcp((WORD)page)!=FR_OK)return IFS_FS_UNSUPPORTED;
     short_codepage=(uint16_t)page;
     fat_civil_offset_minutes=offset;fat_repair_copy=copy;fat_allow_vfat=names;
     return IFS_FS_OK;
@@ -891,7 +877,7 @@ static int common_select_codepage(const IfsFsHostRuntimeV2 *host,uint32_t *forma
 static int common_format(const IfsFsHostRuntimeV2 *host, uint32_t variant,
                          const char *volume_label, uint32_t flags)
 {
-    IfsFatfsIo io;
+    IfsFat12Io io;
     if (!ifs_fs_host_v2_valid(host) || host->volume_bytes < 512u)
         return IFS_FS_INVALID;
     if ((host->capabilities & IFS_FS_HOST_READ_ONLY) ||
@@ -907,7 +893,7 @@ static int common_format(const IfsFsHostRuntimeV2 *host, uint32_t variant,
         unsigned n=0u;
         while(n<=44u && volume_label[n]) ++n;
         if(n>44u) return IFS_FS_INVALID;
-        if(f_ifs_validate_label(volume_label)!=FR_OK) return IFS_FS_INVALID;
+        if(fat12_ifs_validate_label(volume_label)!=FR_OK) return IFS_FS_INVALID;
     }
     /* Verified logical geometry is mandatory; never guess blank-media size. */
     const uint32_t sector_bytes=host->logical_sector_bytes;
@@ -936,7 +922,7 @@ static int guarded_common_format(const IfsFsHostRuntimeV2 *host, uint32_t varian
     return v2_leave_operation(common_format(host,variant,volume_label,flags));
 }
 
-/* A Common session uses the one FatFs engine directly.
+/* A Common session uses the one FAT12 engine directly.
  * Its media context is exclusive. Each active lease has its own saved
  * engine state and host I/O, selected by an opaque generation token. */
 static struct {
@@ -993,7 +979,7 @@ static int common_session_valid(void *context)
            common_session.active_handle != 0u &&
            (uintptr_t)context == common_session.active_handle;
 }
-/* Enforce volume-relative absolute paths, without traversal or FatFs drive
+/* Enforce volume-relative absolute paths, without traversal or FAT12 drive
  * prefixes. Reject malformed and overflowing names before filesystem I/O. */
 static int common_path(const char *path, char translated[4096])
 {
@@ -1067,7 +1053,7 @@ static int common_mount(const IfsFsHostRuntimeV2 *host, void **context,
     IfsClassicFatIo input;
     IfsClassicFatVolume geometry;
     IfsFatV2ProbeIo probe_io={host,IFS_FS_OK};
-    IfsFatfsIo io;
+    IfsFat12Io io;
     uint64_t total=0, available=0;
     if (!ifs_fs_host_v2_valid(host) || !context || !info ||
         info->structure_bytes<sizeof(*info) || host->volume_bytes<512u)
@@ -1167,7 +1153,7 @@ static int guarded_common_unmount(void *context)
     return v2_leave_operation(common_unmount(context));
 }
 
-static int common_entry(IfsFsEntryV2 *out, const IfsFatfsEntry *file_info,
+static int common_entry(IfsFsEntryV2 *out, const IfsFat12Entry *file_info,
                         int root)
 {
     const char *source=root?"/":file_info->name;
@@ -1190,7 +1176,7 @@ static int common_entry(IfsFsEntryV2 *out, const IfsFatfsEntry *file_info,
 static int common_stat(void *context, const char *path, IfsFsEntryV2 *out)
 {
     char p[4096];
-    IfsFatfsEntry entry;
+    IfsFat12Entry entry;
     int rc;
     if (!common_session_valid(context)) return IFS_FS_INVALID;
     if ((rc=common_path(path,p))!=IFS_FS_OK) return rc;
@@ -1211,7 +1197,7 @@ static int common_directory_entry(void *context, const char *path,
                                   uint32_t index, IfsFsEntryV2 *out)
 {
     char p[4096];
-    IfsFatfsEntry entry;
+    IfsFat12Entry entry;
     int rc;
     if (!common_session_valid(context)) return IFS_FS_INVALID;
     if ((rc=common_path(path,p))!=IFS_FS_OK) return rc;
@@ -1243,12 +1229,12 @@ static int common_record_access(const char *path)
     WORD date=0,time=0; BYTE fraction=0;
     if (now>INT64_MAX || fat_meta_encode((int64_t)now,&date,&time,&fraction)!=IFS_FS_OK)
         return IFS_FS_OK;
-    FILINFO info={0};
-    FRESULT fr=f_stat(path,&info);
+    NativeInfo info={0};
+    NativeStatus fr=fat12_stat(path,&info);
     if (fr!=FR_OK) return fat_status(fr);
     if (info.adate==date) return IFS_FS_OK;
     info.adate=date;
-    return fat_status(f_ifs_utime(path,&info,4u));
+    return fat_status(fat12_ifs_utime(path,&info,4u));
 }
 static int common_file_read(void *context, const char *path, uint64_t offset,
                             void *destination, uint32_t length)
@@ -1416,7 +1402,7 @@ static int common_recover(void *context,uint32_t *repaired)
     if(ifs_classic_fat_probe(&io,&geometry)!=0)
         return IFS_FS_CORRUPT;
     if(fat_repair_copy>geometry.fat_copies)return IFS_FS_INVALID;
-    IfsFatfsIo transport=device;
+    IfsFat12Io transport=device;
     if(detach()!=0)return IFS_FS_IO_ERROR;
     result=ifs_classic_fat_repair_mirrors(
         &io,&geometry,common_write,
@@ -1431,9 +1417,9 @@ static int common_recover(void *context,uint32_t *repaired)
 }
 
 /* Every public filesystem operation is now a direct Common V2 callback.
- * All original FatFs operations and allocation checks are retained. */
+ * All original FAT12 operations and allocation checks are retained. */
 /* Expose only independently qualified mounted-volume operations. */
-/* Reuse the mounted FatFs engine's authoritative allocation accounting.
+/* Reuse the mounted FAT12 engine's authoritative allocation accounting.
  * Do not infer free space from the partition size or parse the FAT again. */
 static int v2_query_volume(void *mounted, IfsFsVolumeInfoV2 *info)
 {
@@ -1532,10 +1518,10 @@ static int v2_label(void *mounted, char *out, uint32_t capacity, uint32_t *bytes
     if (!common_session_valid(mounted) || !out || !capacity || !bytes)
         return IFS_FS_INVALID;
 
-    /* FatFs converts the FAT label to UTF-8. Eleven characters fit even
+    /* FAT12 converts the FAT label to UTF-8. Eleven characters fit even
      * when every character requires the maximum UTF-8 width. */
     char label[64] = {0};
-    if (f_getlabel("0:", label, NULL) != FR_OK)
+    if (fat12_getlabel("0:", label, NULL) != FR_OK)
         return IFS_FS_IO_ERROR;
     const size_t length = strlen(label);
     if (length >= capacity)
@@ -1554,7 +1540,7 @@ static int guarded_v2_label(void *mounted, char *out, uint32_t capacity, uint32_
 /* FAT volume labels occupy an OEM-encoded, 11-byte root-directory entry.
  * Let the existing native engine perform conversion, case folding and
  * allocation. Reject controls and drive prefixes before it can parse a
- * truncated name or switch logical drives. No raw boot-sector edits. */
+ * truncated name or switch logical drives. The engine synchronises the extended BPB when present. */
 static int v2_set_label(void *mounted,const char *label)
 {
     if (!v2_enter_volume(mounted)) return IFS_FS_BUSY;
@@ -1569,7 +1555,7 @@ static int v2_set_label(void *mounted,const char *label)
             return v2_leave_operation(IFS_FS_INVALID);
     }
     if (n>44u) return v2_leave_operation(IFS_FS_INVALID);
-    FRESULT rc=f_setlabel(label);
+    NativeStatus rc=fat12_setlabel(label);
     if (rc==FR_OK) return v2_leave_operation(IFS_FS_OK);
     if (rc==FR_INVALID_NAME || rc==FR_INVALID_PARAMETER)
         return v2_leave_operation(IFS_FS_INVALID);
@@ -1625,13 +1611,13 @@ static const IfsFsCoreOpsV2 common_v2_core = {
     .rename=guarded_common_rename,
     .truncate=guarded_common_truncate
 };
-/* Common V2 read-only DEFRAG MAP. A native FatFs FIL determines the
+/* Common V2 read-only DEFRAG MAP. A native FAT12 NativeFile determines the
  * authoritative first cluster; its own get_fat() follows allocated blocks.
  * Validate the complete chain before accepting a map, including clusters
  * outside a requested page, and never return success on a broken FAT chain.
  */
 /* Directory sizes are not stored in FAT directory entries. Open the
- * directory with FatFs and walk the native cluster chain to EOC; do not
+ * directory with FAT12 and walk the native cluster chain to EOC; do not
  * guess its allocation from its entry count. "/" retains the existing
  * whole-volume allocation-map contract. Every non-root directory map is
  * validated through the terminal FAT link even when the caller's page
@@ -1640,10 +1626,10 @@ static int common_v2_directory_map(const char *path,uint64_t first,
                                     IfsFsExtentV2 *out,uint32_t capacity,
                                     uint32_t *written)
 {
-    DIR dir;
-    FRESULT opened=f_opendir(&dir,path);
+    NativeDirectory dir;
+    NativeStatus opened=fat12_opendir(&dir,path);
     if(opened!=FR_OK)return fat_status(opened);
-    FIL table={0};
+    NativeFile table={0};
     table.obj.fs=&volume;
     DWORD cluster=dir.obj.sclust,previous=0u;
     const uint64_t unit=(uint64_t)volume.csize*device.sector_bytes;
@@ -1671,7 +1657,7 @@ static int common_v2_directory_map(const char *path,uint64_t first,
             ++seen;
         }else if(seen>first && seen-first<=count)out[count-1u].length+=unit;
         previous=cluster;
-        DWORD next=ifs_fatfs_native_next_cluster(&table,cluster);
+        DWORD next=fat12_next_cluster(&table,cluster);
         if(next==UINT32_MAX){result=IFS_FS_IO_ERROR;goto done;}
         if(next>=0xff8u && next<=0xfffu){
             result=count?IFS_FS_OK:IFS_FS_END;goto done;
@@ -1680,7 +1666,7 @@ static int common_v2_directory_map(const char *path,uint64_t first,
         cluster=next;
     }
 done:
-    if(f_closedir(&dir)!=FR_OK)result=IFS_FS_IO_ERROR;
+    if(fat12_closedir(&dir)!=FR_OK)result=IFS_FS_IO_ERROR;
     *written=result==IFS_FS_OK?count:0u;
     return result;
 }
@@ -1690,12 +1676,12 @@ static int common_v2_extent_map(void *context,const char *path,
                                 uint32_t capacity,uint32_t *written)
 {
     char native_path[4096];
-    FIL file;
+    NativeFile file;
     uint64_t file_size,unit,clusters,extents_seen=0u;
     uint32_t count=0u;
     DWORD current,next,previous=0u;
     int result;
-    FRESULT opened;
+    NativeStatus opened;
     if(!written || !out || !capacity || !common_session_valid(context))
         return IFS_FS_INVALID;
     *written=0u;
@@ -1704,7 +1690,7 @@ static int common_v2_extent_map(void *context,const char *path,
     if(native_path[2]=='/' && !native_path[3]){
         /* "/" requests the volume's allocated-data run map, not a file
          * chain. The native FAT walker supplies authoritative allocations. */
-        FIL table={0};
+        NativeFile table={0};
         table.obj.fs=&volume;
         uint64_t seen=0u, begin=0u, bytes=0u;
         uint32_t mapped=0u;
@@ -1712,7 +1698,7 @@ static int common_v2_extent_map(void *context,const char *path,
             (uint64_t)volume.csize*device.sector_bytes;
         if(!allocation_unit || volume.n_fatent<3u)return IFS_FS_CORRUPT;
         for(uint32_t cluster=2u;cluster<volume.n_fatent;++cluster){
-            const DWORD value=ifs_fatfs_native_next_cluster(&table,cluster);
+            const DWORD value=fat12_next_cluster(&table,cluster);
             if(value==UINT32_MAX || value==1u){
                 *written=0u;
                 return value==UINT32_MAX?IFS_FS_IO_ERROR:IFS_FS_CORRUPT;
@@ -1742,14 +1728,14 @@ static int common_v2_extent_map(void *context,const char *path,
         *written=mapped;
         return mapped?IFS_FS_OK:IFS_FS_END;
     }
-    opened=f_open(&file,native_path,FA_READ);
+    opened=fat12_open(&file,native_path,FA_READ);
     if(opened==FR_NO_FILE || opened==FR_NO_PATH || opened==FR_DENIED)
         return common_v2_directory_map(native_path,first_extent,out,capacity,written);
     if(opened==FR_INVALID_NAME)return IFS_FS_INVALID;
     if(opened!=FR_OK)return IFS_FS_IO_ERROR;
     result=IFS_FS_OK;
     unit=(uint64_t)volume.csize*device.sector_bytes;
-    file_size=(uint64_t)f_size(&file);
+    file_size=(uint64_t)fat12_size(&file);
     if(!unit || !volume.csize || file_size>UINT32_MAX ||
        volume.n_fatent<3u){result=IFS_FS_CORRUPT;goto done;}
     if(!file_size){
@@ -1787,7 +1773,7 @@ static int common_v2_extent_map(void *context,const char *path,
             out[count-1u].length+=length;
         }
         previous=current;
-        next=ifs_fatfs_native_next_cluster(&file,current);
+        next=fat12_next_cluster(&file,current);
         if(next==UINT32_MAX){result=IFS_FS_IO_ERROR;goto done;}
         if(i+1u<clusters){
             if(next<2u || next>=volume.n_fatent || next>=0xff8u){
@@ -1800,7 +1786,7 @@ static int common_v2_extent_map(void *context,const char *path,
     }
     result=count?IFS_FS_OK:IFS_FS_END;
 done:
-    if(f_close(&file)!=FR_OK)result=IFS_FS_IO_ERROR;
+    if(fat12_close(&file)!=FR_OK)result=IFS_FS_IO_ERROR;
     if(result!=IFS_FS_OK)count=0u;
     *written=count;
     return result;
@@ -1843,7 +1829,7 @@ static int common_allocation_map(void *context,uint64_t first,
         allocation_verified=1;
     }
     if(first==limit)return IFS_FS_END;
-    FIL table={0};table.obj.fs=&volume;
+    NativeFile table={0};table.obj.fs=&volume;
     IfsFsAllocationRangeV2 page[64]={{0}};
     uint64_t at=first;
     uint32_t count=0u,scanned=0u;
@@ -1858,7 +1844,7 @@ static int common_allocation_map(void *context,uint64_t first,
             end=limit;state=IFS_FS_SPACE_RESERVED;
         } else {
             uint32_t cluster=2u+(uint32_t)((at-base)/unit);
-            DWORD value=ifs_fatfs_native_next_cluster(&table,cluster);
+            DWORD value=fat12_next_cluster(&table,cluster);
             if(value==UINT32_MAX)return IFS_FS_IO_ERROR;
             if(value==1u || (value>=volume.n_fatent && value<0xff0u))
                 return IFS_FS_CORRUPT;
@@ -1984,14 +1970,14 @@ static int fat_meta_encode(int64_t ns,WORD *date,WORD *time,BYTE *fraction)
 }
 static int fat_metadata_get(void *ctx,const char *path,IfsFsMetadataV2 *out)
 {
-    char p[4096];FILINFO info={0};int rc;
+    char p[4096];NativeInfo info={0};int rc;
     if(!out || out->structure_bytes<sizeof(*out))return IFS_FS_INVALID;
     if(!v2_enter_volume(ctx))return IFS_FS_BUSY;
     if(!common_session_valid(ctx))return v2_leave_operation(IFS_FS_INVALID);
     if((rc=common_path(path,p))!=IFS_FS_OK)return v2_leave_operation(rc);
     if(!p[3])return v2_leave_operation(IFS_FS_UNSUPPORTED);
     common_read_failure=IFS_FS_OK;
-    FRESULT fr=f_stat(p,&info);
+    NativeStatus fr=fat12_stat(p,&info);
     if(fr!=FR_OK)return v2_leave_operation(common_read_failure!=IFS_FS_OK?
         common_read_failure:fat_status(fr));
     IfsFsMetadataV2 result={.structure_bytes=sizeof(result),
@@ -2008,7 +1994,7 @@ static int fat_metadata_get(void *ctx,const char *path,IfsFsMetadataV2 *out)
 }
 static int fat_metadata_set(void *ctx,const char *path,const IfsFsMetadataV2 *in)
 {
-    char p[4096];FILINFO info={0};int rc;BYTE fraction=0,mask=0;WORD unused=0;
+    char p[4096];NativeInfo info={0};int rc;BYTE fraction=0,mask=0;WORD unused=0;
     const uint32_t supported=IFS_FS_METADATA_CREATED|IFS_FS_METADATA_MODIFIED|
         IFS_FS_METADATA_ACCESSED|IFS_FS_METADATA_ATTRIBUTES;
     if(!in || in->structure_bytes<sizeof(*in) || !in->mask)return IFS_FS_INVALID;
@@ -2045,7 +2031,7 @@ static int fat_metadata_set(void *ctx,const char *path,const IfsFsMetadataV2 *in
     /* The native engine updates the one short directory entry and syncs
      * it once, even when times and DOS flags are selected together. */
     common_read_failure=IFS_FS_OK;
-    FRESULT fr=f_ifs_setmeta(p,&info,mask);
+    NativeStatus fr=fat12_ifs_setmeta(p,&info,mask);
     return v2_leave_operation(common_read_failure!=IFS_FS_OK?
         common_read_failure:fat_status(fr));
 }
@@ -2058,14 +2044,11 @@ static const IfsFsMetadataOpsV2 fat_metadata_ops={
 #include "fat12_handles.h"
 
 /* Every active media lease owns its complete engine state. The working
- * engine addresses remain fixed (FatFs objects contain pointers to volume
+ * engine addresses remain fixed (FAT12 objects contain pointers to volume
  * and host). The gate makes copying the inactive snapshots atomic with
  * respect to all native operations, including reentrant host callbacks.
  * Generations remain global and are never restored from a snapshot. */
 #define FAT_VOLUME_LIMIT 8u
-#define FAT_ENGINE_SNAPSHOT_BYTES 2048u
-extern void ifs_fatfs_save_engine(void *out);
-extern void ifs_fatfs_load_engine(const void *in);
 typedef struct {
     __typeof__(device) saved_device;
     __typeof__(volume) saved_volume;
@@ -2091,7 +2074,6 @@ typedef struct {
     __typeof__(handle_count) saved_handle_count;
     __typeof__(dir_handle_count) saved_dir_handle_count;
     __typeof__(fat_handles) saved_fat_handles;
-    unsigned char engine[FAT_ENGINE_SNAPSHOT_BYTES];
     int saved_allocation_verified;
 } FatLease;
 static FatLease fat_leases[FAT_VOLUME_LIMIT];
@@ -2125,7 +2107,6 @@ static void fat_load_lease(FatLease *slot)
         memcpy(&handle_count,&slot->saved_handle_count,sizeof handle_count);
         memcpy(&dir_handle_count,&slot->saved_dir_handle_count,sizeof dir_handle_count);
         memcpy(&fat_handles,&slot->saved_fat_handles,sizeof fat_handles);
-        ifs_fatfs_load_engine(slot->engine);
     }else{
         memset(&device,0,sizeof device);
         memset(&volume,0,sizeof volume);
@@ -2151,8 +2132,6 @@ static void fat_load_lease(FatLease *slot)
         memset(&handle_count,0,sizeof handle_count);
         memset(&dir_handle_count,0,sizeof dir_handle_count);
         memset(&fat_handles,0,sizeof fat_handles);
-        unsigned char empty[FAT_ENGINE_SNAPSHOT_BYTES]={0};
-        ifs_fatfs_load_engine(empty);
         short_codepage=437u;
     }
     common_session.serial=generation;
@@ -2223,7 +2202,6 @@ static void fat_save_current(void)
     memcpy(&slot->saved_dir_handle_count,&dir_handle_count,sizeof dir_handle_count);
     memcpy(&slot->saved_fat_handles,&fat_handles,sizeof fat_handles);
     slot->saved_allocation_verified=allocation_verified;
-    ifs_fatfs_save_engine(slot->engine);
 }
 
 
