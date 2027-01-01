@@ -1,5 +1,26 @@
 # Filesystem-FAT12
 
+## Offline engineering handbook
+
+The [FAT12 handbook](docs/FAT12.pdf) explores **Packed cluster chains**. Its 43 pages include a worked image, annotated source, field tables, I/O traces, recovery exercises and a linked index.
+
+The lab pins the provider source at [f5a571965c08](https://github.com/Infiltrator-Projects/Filesystem-FAT12/tree/f5a571965c08ff0fe8a810905cb155fe9fd3a41d). It exercises the stated geometry. The project’s qualification limits still apply.
+
+Save the original PDF and extract the attached `workshop.zip`. With the Linux development tools listed in the lab, run these commands from the checkout root using a fresh study directory.
+
+```sh
+mkdir study
+pdfdetach -save 1 -o study/workshop.zip docs/FAT12.pdf
+cd study
+unzip -q workshop.zip
+sh run.sh
+python3 construct.py empty
+python3 construct.py example
+cmp example.img specimen.img
+```
+
+The Python constructors use the recorded sector placements for this example. The separate compiled exercise calculates the layout through the formatter. Both work on new regular files without network access. See `START.txt` and `ORIGIN` in the attachment for prerequisites and source revisions.
+
 ## Mandatory original operating-system compatibility
 
 **Modern implementation; original filesystem behaviour; complete native compatibility.** This is a binding engineering requirement for this provider, not a claim that qualification is already complete.
@@ -44,7 +65,7 @@ The target installation is `/System/Filesystems/FAT12.so` and `/System/Resources
 - [Provider implementation](native/filesystems/fat12/portable/fat12_portable_module.c)
 - [Native design or source provenance](native/filesystems/fat12/DESIGN.md)
 - [Migration and source history](MIGRATION-PROVENANCE.md)
-- [Original-format reference source](docs/FAT12.pdfstreams) and [PDF](docs/FAT12.pdf)
+- [Earlier compact edition drawing source](docs/FAT12.pdfstreams) and [PDF](docs/FAT12.pdf)
 - [Project philosophy](docs/PHILOSOPHY.md)
 - [Common ABI](https://github.com/Infiltrator-Projects/Libraries)
 - [API](docs/API.md)
