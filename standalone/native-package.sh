@@ -8,7 +8,7 @@ root=$(cd "$(dirname "$0")/.." && pwd -P)
 repo='Filesystem-FAT12'
 module='FAT12.so'
 slug=$(printf '%s' "$repo" | tr '[:upper:]' '[:lower:]')
-package="infiltrator-$slug"
+package="$slug"
 version=$(cat "$root/VERSION")
 [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
 if [[ "${1:-}" != compile ]]; then
@@ -45,8 +45,7 @@ dependencies() {
         fi
     done
     if (( ${#missing[@]} )); then
-        as_root apt-get -o DPkg::Lock::Timeout=-1 update
-        as_root apt-get -o DPkg::Lock::Timeout=-1 install -y --no-install-recommends "${missing[@]}"
+        fail "Missing build prerequisites  ${missing[*]}"
     fi
 }
 digest() { sha256sum "$1" | awk '{print $1}'; }

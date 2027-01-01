@@ -78,7 +78,7 @@ jobs:
           bash dist/*.run --help
           sudo bash dist/*.run --profile aggressive
           version=$(cat VERSION)
-          test "$(dpkg-query -W -f='${Version}' infiltrator-filesystem-fat12)" = "${version}+native1"
+          test "$(dpkg-query -W -f='${Version}' filesystem-fat12)" = "${version}+native1"
           build/fat12-qualification /System/Filesystems/FAT12.so 12 --check
           python3 - <<'PY'
           from pathlib import Path
@@ -90,7 +90,7 @@ jobs:
           manual = docs / "Filesystem-FAT12.pdf"
           assert manual.read_bytes().startswith(b"%PDF-")
           assert manual.is_file() and not manual.is_symlink()
-          report = subprocess.check_output(["dpkg-query", "-s", "infiltrator-filesystem-fat12"], text=True)
+          report = subprocess.check_output(["dpkg-query", "-s", "filesystem-fat12"], text=True)
           fields = dict(line.split(": ", 1) for line in report.splitlines() if ": " in line)
           assert fields["X-Infiltrator-Native-Profile"] == "aggressive"
           assert fields["X-Infiltrator-PGO"] == "disabled"

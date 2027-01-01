@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 WIDTH = int((ROOT / "standalone/WIDTH").read_text())
 VERSION = (ROOT / "VERSION").read_text().strip()
 NAME = f"Filesystem-FAT{WIDTH}"
-PACKAGE = "infiltrator-" + NAME.lower()
+PACKAGE = NAME.lower()
 MODULE = Path("System/Filesystems") / f"FAT{WIDTH}.so"
 MANUAL = Path("System/Resources/Documentation") / (NAME + ".pdf")
 
