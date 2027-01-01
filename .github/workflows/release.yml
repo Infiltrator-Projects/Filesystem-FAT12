@@ -79,14 +79,14 @@ jobs:
           sudo bash dist/*.run --profile aggressive
           version=$(cat VERSION)
           test "$(dpkg-query -W -f='${Version}' filesystem-fat12)" = "${version}+native1"
-          build/fat12-qualification /System/Filesystems/FAT12.so 12 --check
+          build/fat12-qualification /System/Libraries/Filesystems/FAT12.so 12 --check
           python3 - <<'PY'
           from pathlib import Path
           import hashlib
-          lib = Path("/System/Filesystems/FAT12.so")
+          lib = Path("/System/Libraries/Filesystems/FAT12.so")
           import os
           import subprocess
-          docs = Path("/System/Resources/Documentation")
+          docs = Path("/System/Resources/Manuals/Filesystems")
           manual = docs / "Filesystem-FAT12.pdf"
           assert manual.read_bytes().startswith(b"%PDF-")
           assert manual.is_file() and not manual.is_symlink()
@@ -99,7 +99,7 @@ jobs:
           assert "-O3 -march=native -mtune=native -flto=auto" in fields["X-Infiltrator-Cflags"]
           assert fields["X-Infiltrator-Resource-SHA256"] == hashlib.sha256(lib.read_bytes()).hexdigest()
           assert fields["X-Infiltrator-PDF-SHA256"] == hashlib.sha256(manual.read_bytes()).hexdigest()
-          assert not Path("/System/Filesystems/FAT16.so").exists()
+          assert not Path("/System/Libraries/Filesystems/FAT16.so").exists()
           PY
       - uses: actions/upload-artifact@v4
         with:
@@ -130,12 +130,12 @@ jobs:
           dpkg-deb -x "$RUNNER_TEMP"/manual/*.deb "$RUNNER_TEMP/manual-root"
           for root in "$RUNNER_TEMP/portable-root" "$RUNNER_TEMP/manual-root"; do
             test "$(find "$root" -type f | wc -l)" -eq 2
-            test -s "$root/System/Filesystems/FAT12.so"
-            nm -D --defined-only "$root/System/Filesystems/FAT12.so" | grep -F infiltrator_filesystem_api_v2
+            test -s "$root/System/Libraries/Filesystems/FAT12.so"
+            nm -D --defined-only "$root/System/Libraries/Filesystems/FAT12.so" | grep -F infiltrator_filesystem_api_v2
             test "$(find "$root" -name '*.ko' -o -name '*.efi' | wc -l)" -eq 0
           done
-          cmp "$RUNNER_TEMP/manual-root/System/Resources/Documentation/Filesystem-FAT12.pdf" \
-              "$RUNNER_TEMP/portable-root/System/Resources/Documentation/Filesystem-FAT12.pdf"
+          cmp "$RUNNER_TEMP/manual-root/System/Resources/Manuals/Filesystems/FAT12.pdf" \
+              "$RUNNER_TEMP/portable-root/System/Resources/Manuals/Filesystems/FAT12.pdf"
   namespace-audit:
     uses: ./.github/workflows/namespace-audit.yml
   embedded-firmware:

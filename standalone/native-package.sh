@@ -87,9 +87,9 @@ compile_module() {
 }
 build_package() {
     local profile=$1 output=$2 stage="$work/stage" so doc ver lto depends
-    mkdir -p "$stage/System/Filesystems" "$stage/System/Resources/Documentation" "$stage/DEBIAN"
-    so="$stage/System/Filesystems/$module"
-    doc="$stage/System/Resources/Documentation/$repo.pdf"
+    mkdir -p "$stage/System/Libraries/Filesystems" "$stage/System/Resources/Manuals/Filesystems" "$stage/DEBIAN"
+    so="$stage/System/Libraries/Filesystems/FAT12.so"
+    doc="$stage/System/Resources/Manuals/Filesystems/FAT12.pdf"
     ver=$version
     lto=disabled
     if [[ "$profile" == aggressive ]]; then
@@ -112,18 +112,18 @@ build_package() {
         printf 'X-Infiltrator-Resource-SHA256: %s\nX-Infiltrator-PDF-SHA256: %s\n' "$(digest "$so")" "$(digest "$doc")"
         printf 'Description: Independent %s filesystem shared object for InfiltratorOS\n Installs the filesystem module and its PDF.\n' "$module"
     } > "$stage/DEBIAN/control"
-    (cd "$stage" && md5sum "System/Filesystems/$module" "System/Resources/Documentation/$repo.pdf" > DEBIAN/md5sums)
+    (cd "$stage" && md5sum "System/Libraries/Filesystems/FAT12.so" "System/Resources/Manuals/Filesystems/FAT12.pdf" > DEBIAN/md5sums)
     mkdir -p "$(dirname "$output")"
     dpkg-deb --root-owner-group --build "$stage" "$output"
     mkdir "$work/verify"
     dpkg-deb -x "$output" "$work/verify"
     [[ "$(find "$work/verify" ! -type d | wc -l)" == 2 ]]
-    cmp "$so" "$work/verify/System/Filesystems/$module"
-    cmp "$doc" "$work/verify/System/Resources/Documentation/$repo.pdf"
+    cmp "$so" "$work/verify/System/Libraries/Filesystems/FAT12.so"
+    cmp "$doc" "$work/verify/System/Resources/Manuals/Filesystems/FAT12.pdf"
     [[ "$(dpkg-deb -f "$output" Package)" == "$package" && "$(dpkg-deb -f "$output" Version)" == "$ver" ]]
 }
 verify_install() {
-    local ver=$1 profile=$2 so="/System/Filesystems/$module" doc="/System/Resources/Documentation/$repo.pdf"
+    local ver=$1 profile=$2 so="/System/Libraries/Filesystems/FAT12.so" doc="/System/Resources/Manuals/Filesystems/FAT12.pdf"
     inspect "$so"
     [[ "$(dpkg-query -W -f='${Status}' "$package")" == 'install ok installed' ]]
     [[ "$(dpkg-query -W -f='${Version}' "$package")" == "$ver" ]]

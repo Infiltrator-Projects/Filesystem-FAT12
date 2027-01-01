@@ -7,7 +7,7 @@ The sole installed filesystem engine is `FAT12.so`, with the Common V2 public en
 - Portable: `infiltrator-filesystem-fat12_X.Y.Z_amd64.deb`
 - Native: `filesystem-fat12-X.Y.Z-native-installer.run`
 
-The package owns `/System/Filesystems/FAT12.so` and `/System/Resources/Documentation/Filesystem-FAT12.pdf`. It must not install another filesystem, a kernel module, a separate EFI driver or a consumer executable. The module's freestanding reader is a profile of the same provider, not a second installed filesystem driver.
+The package owns `/System/Libraries/Filesystems/FAT12.so` and `/System/Resources/Manuals/Filesystems/FAT12.pdf`. It must not install another filesystem, a kernel module, a separate EFI driver or a consumer executable. The module's freestanding reader is a profile of the same provider, not a second installed filesystem driver.
 
 ## Native installation
 

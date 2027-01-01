@@ -13,8 +13,8 @@ WIDTH = int((ROOT / "standalone/WIDTH").read_text())
 VERSION = (ROOT / "VERSION").read_text().strip()
 NAME = f"Filesystem-FAT{WIDTH}"
 PACKAGE = NAME.lower()
-MODULE = Path("System/Filesystems") / f"FAT{WIDTH}.so"
-MANUAL = Path("System/Resources/Documentation") / (NAME + ".pdf")
+MODULE = Path("System/Libraries/Filesystems") / f"FAT{WIDTH}.so"
+MANUAL = Path("System/Resources/Manuals/Filesystems/FAT12.pdf")
 
 def output(*cmd):
     return subprocess.check_output([str(x) for x in cmd], text=True).strip()
