@@ -39,7 +39,7 @@ prepare_workspace() {
 }
 dependencies() {
     local missing=() p
-    for p in build-essential binutils dpkg-dev cmake git util-linux; do
+    for p in build-essential binutils dpkg-dev git util-linux; do
         if [[ "$(dpkg-query -W -f='${Status}' "$p" 2>/dev/null || true)" != 'install ok installed' ]]; then
             missing+=("$p")
         fi
