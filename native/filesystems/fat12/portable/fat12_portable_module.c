@@ -1592,24 +1592,70 @@ static const IfsFsDeletedRecoveryOpsV2 common_v2_volume={
 };
 /* One native FAT12 CORE engine implements both the on-media file namespace
  * and mounted volume lifetime. There is no historic ABI pointer or fallback. */
-static const IfsFsCoreOpsV2 common_v2_core = {
-    .header={IFS_FS_GROUP_ABI_V2,sizeof(IfsFsCoreOpsV2),
-             IFS_FS_GROUP_CORE,0u,
-             IFS_FS_CORE_PROBE|IFS_FS_CORE_MOUNT|IFS_FS_CORE_STAT|
-             IFS_FS_CORE_LIST|IFS_FS_CORE_READ|IFS_FS_CORE_WRITE|
-             IFS_FS_CORE_CREATE|IFS_FS_CORE_REMOVE|IFS_FS_CORE_RENAME|
-             IFS_FS_CORE_TRUNCATE},
-    .probe=guarded_common_probe,
-    .mount=guarded_common_mount,
-    .unmount=guarded_common_unmount,
-    .stat=guarded_common_stat,
-    .directory_entry=guarded_common_directory_entry,
-    .read=guarded_common_file_read,
-    .write=guarded_common_file_write,
-    .create=guarded_common_create,
-    .remove=guarded_common_remove,
-    .rename=guarded_common_rename,
-    .truncate=guarded_common_truncate
+#include "filesystem_identity_v2.h"
+
+/* The data cluster count determines the width. A printable FAT label is not
+ * evidence. */
+static int identify_format_v2(const IfsFsHostRuntimeV2 *h)
+{
+    uint8_t b[512];
+    int rc = ifs_id_read(h, 0u, b, sizeof b);
+    if (rc) return rc;
+    /* DOS 1.x has no BPB. Require the bootstrap, exact floppy size and
+     * reserved FAT entries. Leave the rest of either copy to validation. */
+    if (!ifs_id_le16(b+11) && (b[0] == 0xe9 || (b[0] == 0xeb && b[2] == 0x90))) {
+        for (unsigned i = 11; i < 28; ++i) if (b[i]) return IFS_FS_NOT_FOUND;
+        static const struct { uint16_t sectors; uint8_t media, span; } disks[] = {
+            {320, 0xfe, 1}, {360, 0xfc, 2}, {640, 0xff, 1}, {720, 0xfd, 2}
+        };
+        for (unsigned i = 0; i < 4; ++i) {
+            if (h->volume_bytes != 512u*disks[i].sectors) continue;
+            for (unsigned j = 0; j < 2; ++j) {
+                rc = ifs_id_read(h, 512u*(1u+j*disks[i].span), b, 3);
+                if (rc) return rc;
+                if (b[0] == disks[i].media && (b[1] & 15u) == 15u &&
+                    (ifs_id_le16(b+1) >> 4) >= 0xff8u) return IFS_FS_OK;
+            }
+        }
+        return IFS_FS_NOT_FOUND;
+    }
+    if (b[510] != 0x55 || b[511] != 0xaa || (b[21] != 0xf0 && b[21] < 0xf8) ||
+        ifs_id_bytes(b+3, "NTFS    ", 8) || ifs_id_bytes(b+3, "EXFAT   ", 8))
+        return IFS_FS_NOT_FOUND;
+    const uint32_t bytes = ifs_id_le16(b+11), sectors = b[13], reserved = ifs_id_le16(b+14);
+    const uint32_t copies = b[16], roots = ifs_id_le16(b+17), small_fat = ifs_id_le16(b+22);
+    if (bytes < 512 || bytes > 4096 || (bytes & (bytes-1)) || !sectors ||
+        (sectors & (sectors-1)) || !reserved || !copies) return IFS_FS_NOT_FOUND;
+    const uint64_t total = ifs_id_le16(b+19) ? ifs_id_le16(b+19) : ifs_id_le32(b+32);
+    const uint64_t fat = small_fat ? small_fat : ifs_id_le32(b+36);
+    const uint64_t meta = reserved + copies * fat + (roots*32u + bytes-1u)/bytes;
+    if (!fat || total <= meta) return IFS_FS_NOT_FOUND;
+    const uint64_t clusters = (total - meta) / sectors;
+    if (!clusters) return IFS_FS_NOT_FOUND;
+    return roots && small_fat && clusters < 4085u ? IFS_FS_OK : IFS_FS_NOT_FOUND;
+}
+
+static const IfsFsIdentityCoreV2 common_v2_core = {
+    {
+        .header={IFS_FS_GROUP_ABI_V2,sizeof(IfsFsIdentityCoreV2),
+                 IFS_FS_GROUP_CORE,0u,
+                 IFS_FS_CORE_PROBE|IFS_FS_CORE_MOUNT|IFS_FS_CORE_STAT|
+                 IFS_FS_CORE_LIST|IFS_FS_CORE_READ|IFS_FS_CORE_WRITE|
+                 IFS_FS_CORE_CREATE|IFS_FS_CORE_REMOVE|IFS_FS_CORE_RENAME|
+                 IFS_FS_CORE_TRUNCATE},
+        .probe=guarded_common_probe,
+        .mount=guarded_common_mount,
+        .unmount=guarded_common_unmount,
+        .stat=guarded_common_stat,
+        .directory_entry=guarded_common_directory_entry,
+        .read=guarded_common_file_read,
+        .write=guarded_common_file_write,
+        .create=guarded_common_create,
+        .remove=guarded_common_remove,
+        .rename=guarded_common_rename,
+        .truncate=guarded_common_truncate
+    },
+    IFS_FS_IDENTITY_TAG_V2, identify_format_v2
 };
 /* Common V2 read-only DEFRAG MAP. A native FAT12 NativeFile determines the
  * authoritative first cluster; its own get_fat() follows allocated blocks.
@@ -2212,7 +2258,7 @@ static const IfsFsGroupHeaderV2 *common_v2_query(
         return NULL;
     if (id==IFS_FS_GROUP_HANDLES) return &fat_handles_ops.handles.header;
     if (id==IFS_FS_GROUP_METADATA) return &fat_metadata_ops.header;
-    if (id==IFS_FS_GROUP_CORE) return &common_v2_core.header;
+    if (id==IFS_FS_GROUP_CORE) return &common_v2_core.base.header;
     if (id==IFS_FS_GROUP_VOLUME) return &common_v2_volume.inodes.names.identity.media.volume.header;
     if (id==IFS_FS_GROUP_DEFRAG) return &common_v2_defrag.header;
     if(id==IFS_FS_GROUP_ALLOCATION)return &common_allocation.header;
